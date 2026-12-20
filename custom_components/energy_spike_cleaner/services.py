@@ -19,13 +19,16 @@ from homeassistant.util import dt as dt_util
 
 from .backup import (
     create_backup,
+    delete_backup,
     find_newer_overlapping_backups,
     list_backups,
     load_backup,
+    mark_backup_reverted,
     prune_backups,
 )
 from .const import (
     ATTR_BACKUP_ID,
+    ATTR_DELETE_AFTER_UNDO,
     ATTR_DETECT_NEGATIVE_JUMPS,
     ATTR_DETECT_ZERO_DROPS,
     ATTR_DRY_RUN,
@@ -53,8 +56,10 @@ from .const import (
     CONF_OUTLIER_ENABLED,
     CONF_OUTLIER_FACTOR,
     CONF_OUTLIER_MIN_SAMPLES,
+    CONF_SENSOR_OVERRIDES,
     CONF_UPDATE_STATE,
     DATA_BACKUP_COUNT,
+    DATA_BACKUP_SUMMARIES,
     DATA_LAST_SCAN,
     DEFAULT_BACKUP_RETENTION_COUNT,
     DEFAULT_BACKUP_RETENTION_DAYS,
@@ -69,6 +74,7 @@ from .const import (
     DEFAULT_STRATEGY,
     DEFAULT_UPDATE_STATE,
     DOMAIN,
+    MAX_BACKUP_SUMMARIES_ATTR,
     REPAIR_STRATEGIES,
     SERVICE_FIX,
     SERVICE_LIST_BACKUPS,
@@ -134,6 +140,7 @@ SERVICE_UNDO_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_BACKUP_ID): cv.string,
         vol.Optional(ATTR_DRY_RUN, default=True): cv.boolean,
+        vol.Optional(ATTR_DELETE_AFTER_UNDO, default=False): cv.boolean,
     }
 )
 
@@ -280,6 +287,9 @@ async def _run_scan(
         table=table,
     )
 
+    overrides = settings.get(CONF_SENSOR_OVERRIDES) or {}
+    has_explicit_threshold = ATTR_MAX_DELTA_PER_HOUR in call_data
+
     all_anomalies: list[Anomaly] = []
     points_by_id: dict[str, list] = {}
     for stat_id in statistic_ids:
@@ -287,10 +297,23 @@ async def _run_scan(
         if series is None or not series.points:
             continue
         points_by_id[stat_id] = series.points
+        sensor_cfg = config
+        if (
+            not has_explicit_threshold
+            and isinstance(overrides, dict)
+            and stat_id in overrides
+        ):
+            try:
+                override_max = float(overrides[stat_id])
+                sensor_cfg = DetectionConfig(
+                    **{**config.__dict__, "max_delta_per_hour": override_max}
+                )
+            except (TypeError, ValueError):
+                pass
         detected = detect_anomalies(
             stat_id,
             series.points,
-            config=config,
+            config=sensor_cfg,
             table=table,
             unit_of_measurement=series.unit_of_measurement,
         )
@@ -316,16 +339,52 @@ async def _run_scan(
     return all_anomalies, plan, points_by_id, warnings, meta
 
 
-def _update_backup_count_state(hass: HomeAssistant, backup_dir: Path) -> int:
-    count = len(list_backups(backup_dir))
-    hass.data.setdefault(DOMAIN, {})[DATA_BACKUP_COUNT] = count
-    return count
+def _update_backup_state(hass: HomeAssistant, backup_dir: Path) -> int:
+    records = list_backups(backup_dir)
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    domain_data[DATA_BACKUP_COUNT] = len(records)
+    domain_data[DATA_BACKUP_SUMMARIES] = [
+        {
+            "backup_id": r.backup_id,
+            "created_at": r.created_at,
+            "strategy": r.strategy,
+            "entry_count": len(r.entries),
+            "statistic_ids": r.statistic_ids,
+            "total_adjustment": r.total_adjustment,
+            "reverted_at": r.reverted_at,
+        }
+        for r in records[:MAX_BACKUP_SUMMARIES_ATTR]
+    ]
+    return len(records)
+
+
+async def async_run_dashboard_scan_preview(hass: HomeAssistant) -> dict[str, Any]:
+    """Run a read-only scan across configured Energy Dashboard statistics."""
+    anomalies, plan, _points, warnings, meta = await _run_scan(hass, {})
+    total_adjustment = round(sum(c.adjustment for c in plan), 6)
+    summary = {
+        **meta,
+        "anomaly_count": len(anomalies),
+        "planned_change_count": len(plan),
+        "total_suggested_adjustment": total_adjustment,
+    }
+    hass.data.setdefault(DOMAIN, {})[DATA_LAST_SCAN] = {
+        "timestamp": dt_util.utcnow().isoformat(),
+        **summary,
+    }
+    async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
+    return {
+        "summary": summary,
+        "anomalies": [a.to_dict() for a in anomalies],
+        "preview_plan": [c.to_dict() for c in plan],
+        "warnings": warnings,
+    }
 
 
 async def async_register_services(hass: HomeAssistant, backup_dir: Path) -> None:
     """Register admin-only services for energy_spike_cleaner."""
     hass.data.setdefault(DOMAIN, {})
-    await hass.async_add_executor_job(_update_backup_count_state, hass, backup_dir)
+    await hass.async_add_executor_job(_update_backup_state, hass, backup_dir)
 
     async def handle_scan(call: ServiceCall) -> ServiceResponse:
         anomalies, plan, _points, warnings, meta = await _run_scan(hass, dict(call.data))
@@ -454,7 +513,7 @@ async def async_register_services(hass: HomeAssistant, backup_dir: Path) -> None
         await hass.async_add_executor_job(
             lambda: prune_backups(backup_dir, max_count=max_count, max_age_days=max_days)
         )
-        await hass.async_add_executor_job(_update_backup_count_state, hass, backup_dir)
+        await hass.async_add_executor_job(_update_backup_state, hass, backup_dir)
         async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
 
         return {
@@ -474,6 +533,7 @@ async def async_register_services(hass: HomeAssistant, backup_dir: Path) -> None
     async def handle_undo(call: ServiceCall) -> ServiceResponse:
         backup_id: str = call.data[ATTR_BACKUP_ID]
         dry_run: bool = bool(call.data.get(ATTR_DRY_RUN, True))
+        delete_after_undo: bool = bool(call.data.get(ATTR_DELETE_AFTER_UNDO, False))
 
         try:
             record = await hass.async_add_executor_job(load_backup, backup_dir, backup_id)
@@ -483,12 +543,16 @@ async def async_register_services(hass: HomeAssistant, backup_dir: Path) -> None
             raise ServiceValidationError(f"Invalid backup ID '{backup_id}'.") from err
 
         warnings: list[str] = []
+        if record.is_reverted:
+            warnings.append(
+                f"Backup '{backup_id}' was already reverted at {record.reverted_at}."
+            )
         newer = await hass.async_add_executor_job(
             find_newer_overlapping_backups, backup_dir, record
         )
         if newer:
             warnings.append(
-                "Newer backups modified the same statistics "
+                "Newer active backups modified the same statistics "
                 f"({', '.join(newer)}). Consider undoing newest backups first (LIFO)."
             )
 
@@ -509,6 +573,8 @@ async def async_register_services(hass: HomeAssistant, backup_dir: Path) -> None
                 "restored": False,
                 "dry_run": True,
                 "backup_id": backup_id,
+                "already_reverted": record.is_reverted,
+                "delete_after_undo": delete_after_undo,
                 "reverted_points": reverted,
                 "warnings": warnings,
             }
@@ -531,11 +597,26 @@ async def async_register_services(hass: HomeAssistant, backup_dir: Path) -> None
                     table=entry.table,
                 )
 
+        deleted = False
+        reverted_at: str | None = None
+        if delete_after_undo:
+            deleted = await hass.async_add_executor_job(
+                delete_backup, backup_dir, backup_id
+            )
+        else:
+            updated_record = await hass.async_add_executor_job(
+                mark_backup_reverted, backup_dir, backup_id
+            )
+            reverted_at = updated_record.reverted_at
+
+        await hass.async_add_executor_job(_update_backup_state, hass, backup_dir)
         async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
         return {
             "restored": True,
             "dry_run": False,
             "backup_id": backup_id,
+            "reverted_at": reverted_at,
+            "deleted": deleted,
             "reverted_points": reverted,
             "warnings": warnings,
         }

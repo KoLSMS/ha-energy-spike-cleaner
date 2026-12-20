@@ -133,6 +133,7 @@ class BackupRecord:
     strategy: str
     update_state: bool
     entries: list[BackupEntry] = field(default_factory=list)
+    reverted_at: str | None = None
 
     @property
     def statistic_ids(self) -> list[str]:
@@ -142,6 +143,10 @@ class BackupRecord:
     def total_adjustment(self) -> float:
         return round(sum(entry.applied_adjustment for entry in self.entries), 6)
 
+    @property
+    def is_reverted(self) -> bool:
+        return self.reverted_at is not None
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": self.schema_version,
@@ -149,6 +154,7 @@ class BackupRecord:
             "created_at": self.created_at,
             "strategy": self.strategy,
             "update_state": self.update_state,
+            "reverted_at": self.reverted_at,
             "entries": [entry.to_dict() for entry in self.entries],
         }
 
@@ -161,6 +167,7 @@ class BackupRecord:
             "entry_count": len(self.entries),
             "statistic_ids": self.statistic_ids,
             "total_adjustment": self.total_adjustment,
+            "reverted_at": self.reverted_at,
         }
 
     @classmethod
@@ -172,4 +179,5 @@ class BackupRecord:
             strategy=str(data["strategy"]),
             update_state=bool(data.get("update_state", False)),
             entries=[BackupEntry.from_dict(item) for item in data.get("entries", [])],
+            reverted_at=data.get("reverted_at"),
         )

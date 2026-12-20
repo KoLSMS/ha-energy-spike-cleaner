@@ -77,7 +77,7 @@ Copy `custom_components/energy_spike_cleaner` to `/config/custom_components/` an
 
 *Settings → Devices & services → Add integration → Energy Spike & Anomaly Cleaner*
 
-Configure default lookback days, detection rules, repair strategy, whether to also update `state`, backup retention count/age, and excluded Energy Dashboard sensors. All options can be changed anytime via **Configure**.
+Configure default rules through a **two-step setup wizard** with **Back** navigation (preserving your entries). Later, open **Configure** for a clean menu with *Detection rules*, *Repair strategy & state update*, *Backups & retention*, *Per-sensor threshold overrides* (e.g. EV charger vs. smart plug), *Excluded sensors*, and *Save & close* — every sub-screen includes **Back without saving**.
 
 ## Services (Admin only)
 
@@ -124,8 +124,9 @@ data:
 
 | Entity | Purpose |
 |---|---|
+| `button.energy_spike_cleaner_scan_energy_dashboard_preview` | Runs a read-only preview scan across all configured Energy Dashboard statistics. |
 | `sensor.energy_spike_cleaner_last_scan_anomalies` | Number of anomalies found in the last `scan` call (summary in attributes). |
-| `sensor.energy_spike_cleaner_stored_backups` | Number of stored atomic JSON backup snapshots. |
+| `sensor.energy_spike_cleaner_stored_backups` | Number of stored atomic JSON backups (latest 20 summaries incl. `backup_id` & `reverted_at` in attributes). |
 
 ## Support
 

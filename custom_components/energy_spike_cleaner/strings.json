@@ -2,20 +2,27 @@
   "config": {
     "step": {
       "user": {
-        "title": "Energy Spike & Anomaly Cleaner",
-        "description": "Configure default detection rules, repair strategy, and atomic backup retention. All database writes default to dry-run preview.",
+        "title": "Energy Spike & Anomaly Cleaner (1/2)",
+        "description": "Configure default anomaly detection rules. You can adjust everything later via Configure.",
         "data": {
           "lookback_days": "Default lookback window (days, 0 = full history)",
-          "default_strategy": "Default repair strategy",
           "detect_negative_jumps": "Detect negative jumps in cumulative sum",
           "detect_zero_drops": "Detect transient zero drops with recovery",
           "max_delta_per_hour": "Max allowed delta per hour (native unit, 0 = disabled)",
           "outlier_enabled": "Enable statistical outlier detection (median/IQR)",
-          "outlier_factor": "Outlier factor",
+          "outlier_factor": "Outlier factor"
+        }
+      },
+      "repair_and_backups": {
+        "title": "Repair & backups (2/2)",
+        "description": "Choose the default repair strategy, backup retention, and optional excluded Energy Dashboard sensors. Enable Back to return without losing your entries.",
+        "data": {
+          "default_strategy": "Default repair strategy",
           "update_state": "Also update state column (in addition to sum)",
           "backup_retention_count": "Maximum number of backups to keep",
           "backup_retention_days": "Maximum backup age (days)",
-          "excluded_statistics": "Excluded sensors (when scanning Energy Dashboard)"
+          "excluded_statistics": "Excluded sensors (when scanning Energy Dashboard)",
+          "back": "Back without saving this step"
         }
       }
     },
@@ -27,19 +34,73 @@
     "step": {
       "init": {
         "title": "Configure Energy Spike & Anomaly Cleaner",
-        "description": "Update default detection rules, repair strategy, and backup retention.",
+        "description": "Choose a section to edit. Changes are kept in this menu until you select Save & close.",
+        "menu_options": {
+          "detection": "Detection rules",
+          "repair": "Repair strategy & state update",
+          "backups": "Backups & retention",
+          "sensor_overrides": "Per-sensor threshold overrides",
+          "excluded": "Excluded Energy Dashboard sensors",
+          "save": "Save & close"
+        }
+      },
+      "detection": {
+        "title": "Detection rules",
         "data": {
           "lookback_days": "Default lookback window (days, 0 = full history)",
-          "default_strategy": "Default repair strategy",
           "detect_negative_jumps": "Detect negative jumps in cumulative sum",
           "detect_zero_drops": "Detect transient zero drops with recovery",
           "max_delta_per_hour": "Max allowed delta per hour (native unit, 0 = disabled)",
           "outlier_enabled": "Enable statistical outlier detection (median/IQR)",
           "outlier_factor": "Outlier factor",
+          "back": "Back without saving"
+        }
+      },
+      "repair": {
+        "title": "Repair strategy & state update",
+        "data": {
+          "default_strategy": "Default repair strategy",
           "update_state": "Also update state column (in addition to sum)",
+          "back": "Back without saving"
+        }
+      },
+      "backups": {
+        "title": "Backups & retention",
+        "data": {
           "backup_retention_count": "Maximum number of backups to keep",
           "backup_retention_days": "Maximum backup age (days)",
-          "excluded_statistics": "Excluded sensors (when scanning Energy Dashboard)"
+          "back": "Back without saving"
+        }
+      },
+      "excluded": {
+        "title": "Excluded Energy Dashboard sensors",
+        "data": {
+          "excluded_statistics": "Excluded sensors (when scanning Energy Dashboard)",
+          "back": "Back without saving"
+        }
+      },
+      "sensor_overrides": {
+        "title": "Per-sensor threshold overrides",
+        "description": "Override max_delta_per_hour for specific sensors (e.g. EV charger = 22 kWh/h, smart plug = 2 kWh/h).",
+        "menu_options": {
+          "add_override": "Add or update sensor limit",
+          "remove_override": "Remove sensor limit",
+          "init": "Back to menu"
+        }
+      },
+      "add_override": {
+        "title": "Add or update sensor limit",
+        "data": {
+          "statistic_id": "Sensor / statistic ID",
+          "max_delta_per_hour": "Max allowed delta per hour (native unit)",
+          "back": "Back without saving"
+        }
+      },
+      "remove_override": {
+        "title": "Remove sensor limit",
+        "data": {
+          "override_target": "Sensor limit to remove",
+          "back": "Back without saving"
         }
       }
     }
@@ -54,6 +115,11 @@
     }
   },
   "entity": {
+    "button": {
+      "scan_preview": {
+        "name": "Scan Energy Dashboard (preview)"
+      }
+    },
     "sensor": {
       "last_scan_anomalies": {
         "name": "Last scan anomalies"

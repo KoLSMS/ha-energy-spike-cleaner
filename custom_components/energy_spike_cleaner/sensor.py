@@ -12,7 +12,13 @@ from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DATA_BACKUP_COUNT, DATA_LAST_SCAN, DOMAIN, NAME
+from .const import (
+    DATA_BACKUP_COUNT,
+    DATA_BACKUP_SUMMARIES,
+    DATA_LAST_SCAN,
+    DOMAIN,
+    NAME,
+)
 from .services import SIGNAL_STATE_UPDATED
 
 
@@ -94,3 +100,8 @@ class BackupCountSensor(_BaseCleanerSensor):
     @property
     def native_value(self) -> int:
         return int(self.hass.data.get(DOMAIN, {}).get(DATA_BACKUP_COUNT, 0))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        summaries = self.hass.data.get(DOMAIN, {}).get(DATA_BACKUP_SUMMARIES, [])
+        return {"backups": list(summaries) if isinstance(summaries, list) else []}

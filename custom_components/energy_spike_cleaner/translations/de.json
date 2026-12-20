@@ -2,20 +2,27 @@
   "config": {
     "step": {
       "user": {
-        "title": "Energy Spike & Anomaly Cleaner",
-        "description": "Standard-Erkennungsregeln, Reparatur-Strategie und Backup-Aufbewahrung konfigurieren. Alle Schreibaktionen starten standardmäßig im Vorschau-Modus (dry_run).",
+        "title": "Energy Spike & Anomaly Cleaner (1/2)",
+        "description": "Standard-Erkennungsregeln konfigurieren. Alles lässt sich später über Konfigurieren anpassen.",
         "data": {
           "lookback_days": "Standard-Rückblick (Tage, 0 = gesamte Historie)",
-          "default_strategy": "Standard-Reparaturstrategie",
           "detect_negative_jumps": "Negative Sprünge in sum erkennen",
           "detect_zero_drops": "Kurzzeitige 0-Einbrüche mit Wiederanstieg erkennen",
           "max_delta_per_hour": "Max. Zuwachs pro Stunde (Nativeinheit, 0 = aus)",
           "outlier_enabled": "Statistische Ausreißer-Erkennung (Median/IQR)",
-          "outlier_factor": "Ausreißer-Faktor",
+          "outlier_factor": "Ausreißer-Faktor"
+        }
+      },
+      "repair_and_backups": {
+        "title": "Reparatur & Backups (2/2)",
+        "description": "Standard-Reparaturstrategie, Backup-Aufbewahrung und optionale Ausschlüsse wählen. Mit „Zurück“ bleiben deine bisherigen Eingaben erhalten.",
+        "data": {
+          "default_strategy": "Standard-Reparaturstrategie",
           "update_state": "Zusätzlich auch state-Spalte aktualisieren",
           "backup_retention_count": "Maximale Anzahl gespeicherter Backups",
           "backup_retention_days": "Maximales Alter von Backups (Tage)",
-          "excluded_statistics": "Ausgeschlossene Sensoren (beim Energie-Dashboard-Scan)"
+          "excluded_statistics": "Ausgeschlossene Sensoren (beim Energie-Dashboard-Scan)",
+          "back": "Zurück (ohne diesen Schritt zu speichern)"
         }
       }
     },
@@ -27,19 +34,73 @@
     "step": {
       "init": {
         "title": "Energy Spike & Anomaly Cleaner konfigurieren",
-        "description": "Standard-Erkennungsregeln, Reparatur-Strategie und Backup-Aufbewahrung anpassen.",
+        "description": "Wähle einen Bereich zum Bearbeiten. Änderungen bleiben im Menü erhalten, bis du „Speichern & schließen“ wählst.",
+        "menu_options": {
+          "detection": "Erkennungsregeln",
+          "repair": "Reparaturstrategie & state-Update",
+          "backups": "Backups & Aufbewahrung",
+          "sensor_overrides": "Schwellwerte pro Sensor",
+          "excluded": "Ausgeschlossene Energie-Dashboard-Sensoren",
+          "save": "Speichern & schließen"
+        }
+      },
+      "detection": {
+        "title": "Erkennungsregeln",
         "data": {
           "lookback_days": "Standard-Rückblick (Tage, 0 = gesamte Historie)",
-          "default_strategy": "Standard-Reparaturstrategie",
           "detect_negative_jumps": "Negative Sprünge in sum erkennen",
           "detect_zero_drops": "Kurzzeitige 0-Einbrüche mit Wiederanstieg erkennen",
           "max_delta_per_hour": "Max. Zuwachs pro Stunde (Nativeinheit, 0 = aus)",
           "outlier_enabled": "Statistische Ausreißer-Erkennung (Median/IQR)",
           "outlier_factor": "Ausreißer-Faktor",
+          "back": "Zurück ohne zu speichern"
+        }
+      },
+      "repair": {
+        "title": "Reparaturstrategie & state-Update",
+        "data": {
+          "default_strategy": "Standard-Reparaturstrategie",
           "update_state": "Zusätzlich auch state-Spalte aktualisieren",
+          "back": "Zurück ohne zu speichern"
+        }
+      },
+      "backups": {
+        "title": "Backups & Aufbewahrung",
+        "data": {
           "backup_retention_count": "Maximale Anzahl gespeicherter Backups",
           "backup_retention_days": "Maximales Alter von Backups (Tage)",
-          "excluded_statistics": "Ausgeschlossene Sensoren (beim Energie-Dashboard-Scan)"
+          "back": "Zurück ohne zu speichern"
+        }
+      },
+      "excluded": {
+        "title": "Ausgeschlossene Energie-Dashboard-Sensoren",
+        "data": {
+          "excluded_statistics": "Ausgeschlossene Sensoren (beim Energie-Dashboard-Scan)",
+          "back": "Zurück ohne zu speichern"
+        }
+      },
+      "sensor_overrides": {
+        "title": "Schwellwerte pro Sensor",
+        "description": "Eigene max_delta_per_hour-Limits für einzelne Sensoren festlegen (z. B. Wallbox = 22 kWh/h, Smart Plug = 2 kWh/h).",
+        "menu_options": {
+          "add_override": "Sensor-Limit hinzufügen / ändern",
+          "remove_override": "Sensor-Limit entfernen",
+          "init": "Zurück zum Menü"
+        }
+      },
+      "add_override": {
+        "title": "Sensor-Limit hinzufügen / ändern",
+        "data": {
+          "statistic_id": "Sensor / statistic_id",
+          "max_delta_per_hour": "Max. Zuwachs pro Stunde (Nativeinheit)",
+          "back": "Zurück ohne zu speichern"
+        }
+      },
+      "remove_override": {
+        "title": "Sensor-Limit entfernen",
+        "data": {
+          "override_target": "Zu entfernendes Sensor-Limit",
+          "back": "Zurück ohne zu speichern"
         }
       }
     }
@@ -54,6 +115,11 @@
     }
   },
   "entity": {
+    "button": {
+      "scan_preview": {
+        "name": "Energie-Dashboard scannen (Vorschau)"
+      }
+    },
     "sensor": {
       "last_scan_anomalies": {
         "name": "Anomalien letzter Scan"

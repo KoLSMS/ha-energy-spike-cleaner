@@ -44,6 +44,11 @@ CONF_UPDATE_STATE: Final = "update_state"
 CONF_BACKUP_RETENTION_COUNT: Final = "backup_retention_count"
 CONF_BACKUP_RETENTION_DAYS: Final = "backup_retention_days"
 CONF_EXCLUDED_STATISTICS: Final = "excluded_statistics"
+CONF_SENSOR_OVERRIDES: Final = "sensor_overrides"
+CONF_OVERRIDE_STATISTIC_ID: Final = "statistic_id"
+CONF_OVERRIDE_MAX_DELTA: Final = "max_delta_per_hour"
+CONF_OVERRIDE_TARGET: Final = "override_target"
+CONF_BACK: Final = "back"
 CONF_EPSILON: Final = "epsilon"
 
 # Defaults
@@ -84,7 +89,10 @@ ATTR_DETECT_ZERO_DROPS: Final = "detect_zero_drops"
 ATTR_SCALE_FOR_GAPS: Final = "scale_for_gaps"
 ATTR_MIN_GAP_HOURS: Final = "min_gap_hours"
 ATTR_EPSILON: Final = "epsilon"
+ATTR_DELETE_AFTER_UNDO: Final = "delete_after_undo"
 
 # Signals / runtime data keys
 DATA_LAST_SCAN: Final = "last_scan"
 DATA_BACKUP_COUNT: Final = "backup_count"
+DATA_BACKUP_SUMMARIES: Final = "backup_summaries"
+MAX_BACKUP_SUMMARIES_ATTR: Final = 20

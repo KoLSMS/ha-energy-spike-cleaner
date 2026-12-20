@@ -199,6 +199,12 @@ undo:
       default: true
       selector:
         boolean:
+    delete_after_undo:
+      name: Delete backup after undo
+      description: When disabled (default), the backup is kept with a reverted_at timestamp for audit safety.
+      default: false
+      selector:
+        boolean:
 
 list_backups:
   name: List backups

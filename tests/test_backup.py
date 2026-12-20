@@ -9,9 +9,11 @@ import pytest
 
 from custom_components.energy_spike_cleaner.backup import (
     create_backup,
+    delete_backup,
     find_newer_overlapping_backups,
     list_backups,
     load_backup,
+    mark_backup_reverted,
     prune_backups,
 )
 from custom_components.energy_spike_cleaner.models import BackupEntry
@@ -93,3 +95,30 @@ def test_prune_backups_by_count_and_age(tmp_path: Path) -> None:
     assert r_old.backup_id in removed
     remaining = [r.backup_id for r in list_backups(tmp_path)]
     assert remaining == [r_new.backup_id, r_mid.backup_id]
+
+
+def test_mark_reverted_excludes_from_lifo_overlap_and_delete(tmp_path: Path) -> None:
+    t0 = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(hours=1)
+    first = create_backup(
+        tmp_path,
+        strategy="remove_spike",
+        update_state=False,
+        entries=[_sample_entry("sensor.plug")],
+        now=t0,
+    )
+    second = create_backup(
+        tmp_path,
+        strategy="interpolate",
+        update_state=False,
+        entries=[_sample_entry("sensor.plug")],
+        now=t1,
+    )
+
+    reverted = mark_backup_reverted(tmp_path, second.backup_id, now=t1 + timedelta(minutes=5))
+    assert reverted.is_reverted is True
+    assert reverted.reverted_at is not None
+    assert find_newer_overlapping_backups(tmp_path, first) == []
+
+    assert delete_backup(tmp_path, second.backup_id) is True
+    assert delete_backup(tmp_path, second.backup_id) is False

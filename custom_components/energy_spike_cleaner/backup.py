@@ -95,16 +95,49 @@ def find_newer_overlapping_backups(
     backup_dir: Path,
     target: BackupRecord,
 ) -> list[str]:
-    """Return backup IDs created after `target` that modified any of the same statistics."""
+    """Return active (non-reverted) backup IDs created after `target` sharing statistics."""
     target_ids = set(target.statistic_ids)
     overlapping: list[str] = []
     for record in list_backups(backup_dir):
-        if record.backup_id == target.backup_id:
+        if record.backup_id == target.backup_id or record.is_reverted:
             continue
         if (record.created_at, record.backup_id) > (target.created_at, target.backup_id):
             if target_ids.intersection(record.statistic_ids):
                 overlapping.append(record.backup_id)
     return overlapping
+
+
+def mark_backup_reverted(
+    backup_dir: Path,
+    backup_id: str,
+    *,
+    now: datetime | None = None,
+) -> BackupRecord:
+    """Persist `reverted_at` on a backup snapshot atomically after a successful undo."""
+    record = load_backup(backup_dir, backup_id)
+    reverted_dt = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    updated = BackupRecord(
+        schema_version=record.schema_version,
+        backup_id=record.backup_id,
+        created_at=record.created_at,
+        strategy=record.strategy,
+        update_state=record.update_state,
+        entries=record.entries,
+        reverted_at=reverted_dt.isoformat(),
+    )
+    _atomic_write_json(backup_dir / f"{record.backup_id}.json", updated.to_dict())
+    return updated
+
+
+def delete_backup(backup_dir: Path, backup_id: str) -> bool:
+    """Remove a backup snapshot file safely. Returns True if a file was deleted."""
+    if "/" in backup_id or "\\" in backup_id or ".." in backup_id:
+        raise ValueError(f"Invalid backup_id: {backup_id}")
+    path = backup_dir / f"{backup_id}.json"
+    if not path.is_file():
+        return False
+    path.unlink()
+    return True
 
 
 def prune_backups(

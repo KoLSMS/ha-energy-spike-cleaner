@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0
+
+- Added **Review & repair selected anomalies** / **Einzelne Anomalien prüfen & bereinigen** directly in the **Configure** menu (Options Flow) as a native checkbox list of up to 50 largest detected anomalies — repair only the genuine spikes with an automatic atomic backup.
+- Automatically triggers a fresh read-only scan if no cached anomalies exist when opening the selection screen.
+- Removes newly repaired items from the cached list immediately and shows a confirmation notification with the `backup_id`.
+
 ## 1.2.2
 
 - Replaced the wide 5-column Markdown table in the scan preview notification with a compact mobile/sidebar-friendly bullet list so long `statistic_id`s are never cut off.

@@ -81,7 +81,7 @@ Copy `custom_components/energy_spike_cleaner` to `/config/custom_components/` an
 
 *Settings → Devices & services → Add integration → Energy Spike & Anomaly Cleaner*
 
-Configure default rules through a **two-step setup wizard** with **Back** navigation (preserving your entries). Later, open **Configure** for a clean menu with *Detection rules*, *Repair strategy & state update*, *Backups & retention*, *Per-sensor threshold overrides* (e.g. EV charger vs. smart plug), *Excluded sensors*, and *Save & close* — every sub-screen includes **Back without saving**.
+Configure default rules through a **two-step setup wizard** with **Back** navigation (preserving your entries). Later, open **Configure** for a clean menu with *Review & repair selected anomalies* (pick individual spikes via checkboxes!), *Detection rules*, *Repair strategy & state update*, *Backups & retention*, *Per-sensor threshold overrides* (e.g. EV charger vs. smart plug), *Excluded sensors*, and *Save & close* — every sub-screen includes **Back without saving**.
 
 ## Services (Admin only)
 

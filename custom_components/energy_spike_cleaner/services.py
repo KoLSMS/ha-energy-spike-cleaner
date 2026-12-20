@@ -65,6 +65,7 @@ from .const import (
     DATA_BACKUP_COUNT,
     DATA_BACKUP_SUMMARIES,
     DATA_LAST_SCAN,
+    DATA_LAST_SCAN_ANOMALIES,
     DEFAULT_BACKUP_RETENTION_COUNT,
     DEFAULT_BACKUP_RETENTION_DAYS,
     DEFAULT_DETECT_NEGATIVE_JUMPS,
@@ -80,6 +81,7 @@ from .const import (
     DEFAULT_UPDATE_STATE,
     DOMAIN,
     MAX_BACKUP_SUMMARIES_ATTR,
+    MAX_SELECTABLE_ANOMALIES,
     MAX_TOP_ANOMALIES_ATTR,
     NOTIFICATION_ID,
     REPAIR_STRATEGIES,
@@ -718,14 +720,38 @@ async def _execute_undo_internal(
     }
 
 
+def _cache_selectable_anomalies(
+    hass: HomeAssistant, anomalies: list[Anomaly]
+) -> list[dict[str, Any]]:
+    """Store sorted scan findings in memory (not recorder attributes) for UI selection."""
+    top = sorted(anomalies, key=lambda a: abs(a.delta_sum), reverse=True)[
+        :MAX_SELECTABLE_ANOMALIES
+    ]
+    cached = [
+        {
+            "statistic_id": a.statistic_id,
+            "start_ts": a.start_ts,
+            "local_time": a.local_time,
+            "anomaly_type": a.anomaly_type,
+            "delta_sum": a.delta_sum,
+            "unit_of_measurement": a.unit_of_measurement,
+        }
+        for a in top
+    ]
+    hass.data.setdefault(DOMAIN, {})[DATA_LAST_SCAN_ANOMALIES] = cached
+    return cached
+
+
 async def async_run_dashboard_scan_preview(hass: HomeAssistant) -> dict[str, Any]:
     """Run a read-only scan across configured Energy Dashboard statistics and notify."""
     anomalies, plan, _points, warnings, meta = await _run_scan(hass, {})
     summary = _build_scan_summary(meta, anomalies, plan)
-    hass.data.setdefault(DOMAIN, {})[DATA_LAST_SCAN] = {
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    domain_data[DATA_LAST_SCAN] = {
         "timestamp": dt_util.utcnow().isoformat(),
         **summary,
     }
+    _cache_selectable_anomalies(hass, anomalies)
     async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
     _notify_scan_preview(hass, summary, warnings)
     return {
@@ -734,6 +760,75 @@ async def async_run_dashboard_scan_preview(hass: HomeAssistant) -> dict[str, Any
         "preview_plan": [c.to_dict() for c in plan],
         "warnings": warnings,
     }
+
+
+async def async_apply_selected_targets(
+    hass: HomeAssistant,
+    targets: list[dict[str, Any]],
+    *,
+    strategy: str | None = None,
+    update_state: bool | None = None,
+) -> dict[str, Any]:
+    """Apply repairs strictly to user-selected anomalies with an atomic JSON backup."""
+    backup_dir: Path | None = hass.data.get(DOMAIN, {}).get("backup_dir")
+    if backup_dir is None:
+        raise ServiceValidationError("Backup directory not initialized.")
+
+    call_data: dict[str, Any] = {
+        ATTR_DRY_RUN: False,
+        ATTR_TARGETS: targets,
+    }
+    if strategy is not None:
+        call_data[ATTR_STRATEGY] = strategy
+    if update_state is not None:
+        call_data[ATTR_UPDATE_STATE] = update_state
+
+    result = await _execute_fix_internal(hass, backup_dir, call_data)
+
+    # Remove repaired entries from the cached UI list immediately
+    if result["applied"]:
+        repaired_keys = {(t["statistic_id"], float(t["start_ts"])) for t in targets}
+        cached = hass.data.get(DOMAIN, {}).get(DATA_LAST_SCAN_ANOMALIES) or []
+        remaining = [
+            item
+            for item in cached
+            if (item["statistic_id"], float(item["start_ts"])) not in repaired_keys
+        ]
+        hass.data.setdefault(DOMAIN, {})[DATA_LAST_SCAN_ANOMALIES] = remaining
+        async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
+
+    de = _is_de(hass)
+    if result["applied"]:
+        summary = result["summary"]
+        title = (
+            "Energy Spike Cleaner: Auswahl repariert"
+            if de
+            else "Energy Spike Cleaner: Selected anomalies repaired"
+        )
+        msg = (
+            f"**{summary['change_count']}** ausgewählte Änderungen angewendet "
+            f"(Gesamtkorrektur: `{summary['total_adjustment']}`).\n"
+            f"Backup-ID: `{result['backup_id']}`"
+            if de
+            else f"Applied **{summary['change_count']}** selected changes "
+            f"(total adjustment: `{summary['total_adjustment']}`).\n"
+            f"Backup ID: `{result['backup_id']}`"
+        )
+    else:
+        title = (
+            "Energy Spike Cleaner: Keine Änderung"
+            if de
+            else "Energy Spike Cleaner: No changes applied"
+        )
+        msg = (
+            "Keine der ausgewählten Anomalien konnte angewendet werden."
+            if de
+            else "None of the selected anomalies could be applied."
+        )
+    persistent_notification.async_create(
+        hass, msg, title=title, notification_id=NOTIFICATION_ID
+    )
+    return result
 
 
 async def async_apply_dashboard_fix(hass: HomeAssistant) -> dict[str, Any]:
@@ -832,6 +927,7 @@ async def async_register_services(hass: HomeAssistant, backup_dir: Path) -> None
             "timestamp": dt_util.utcnow().isoformat(),
             **summary,
         }
+        _cache_selectable_anomalies(hass, anomalies)
         async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
         return {
             "summary": summary,

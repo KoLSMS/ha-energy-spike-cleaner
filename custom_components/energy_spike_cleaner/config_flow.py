@@ -28,6 +28,7 @@ from .const import (
     CONF_OVERRIDE_TARGET,
     CONF_SENSOR_OVERRIDES,
     CONF_UPDATE_STATE,
+    DATA_LAST_SCAN_ANOMALIES,
     DEFAULT_BACKUP_RETENTION_COUNT,
     DEFAULT_BACKUP_RETENTION_DAYS,
     DEFAULT_DETECT_NEGATIVE_JUMPS,
@@ -43,6 +44,7 @@ from .const import (
     NAME,
     REPAIR_STRATEGIES,
 )
+from .services import async_apply_selected_targets, async_run_dashboard_scan_preview
 
 
 def _detection_schema(
@@ -261,6 +263,7 @@ class EnergySpikeCleanerOptionsFlow(OptionsFlow):
     ) -> ConfigFlowResult:
         """Show the main options menu."""
         menu_options = [
+            "select_anomalies",
             "detection",
             "repair",
             "backups",
@@ -272,6 +275,114 @@ class EnergySpikeCleanerOptionsFlow(OptionsFlow):
             step_id="init",
             menu_options=menu_options,
         )
+
+    async def async_step_select_anomalies(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show detected anomalies as checkboxes and repair only selected items."""
+        cached: list[dict[str, Any]] = list(
+            self.hass.data.get(DOMAIN, {}).get(DATA_LAST_SCAN_ANOMALIES) or []
+        )
+        if not cached and user_input is None:
+            await async_run_dashboard_scan_preview(self.hass)
+            cached = list(
+                self.hass.data.get(DOMAIN, {}).get(DATA_LAST_SCAN_ANOMALIES) or []
+            )
+
+        if user_input is not None:
+            if user_input.get(CONF_BACK):
+                return await self.async_step_init()
+
+            selected_keys: list[str] = list(user_input.get("selected_anomalies") or [])
+            if not selected_keys:
+                return await self.async_step_init()
+
+            targets: list[dict[str, Any]] = []
+            for key in selected_keys:
+                if "|" not in key:
+                    continue
+                stat_id, ts_str = key.rsplit("|", 1)
+                try:
+                    targets.append(
+                        {"statistic_id": stat_id, "start_ts": float(ts_str)}
+                    )
+                except ValueError:
+                    continue
+
+            if targets:
+                await async_apply_selected_targets(
+                    self.hass,
+                    targets,
+                    strategy=str(
+                        user_input.get(
+                            CONF_DEFAULT_STRATEGY,
+                            self._draft.get(CONF_DEFAULT_STRATEGY, DEFAULT_STRATEGY),
+                        )
+                    ),
+                    update_state=bool(
+                        user_input.get(
+                            CONF_UPDATE_STATE,
+                            self._draft.get(CONF_UPDATE_STATE, DEFAULT_UPDATE_STATE),
+                        )
+                    ),
+                )
+            return await self.async_step_init()
+
+        if not cached:
+            return self.async_show_form(
+                step_id="no_anomalies",
+                data_schema=vol.Schema(
+                    {vol.Optional(CONF_BACK, default=True): selector.BooleanSelector()}
+                ),
+            )
+
+        options: list[selector.SelectOptionDict] = []
+        for item in cached:
+            unit = f" {item['unit_of_measurement']}" if item.get("unit_of_measurement") else ""
+            when = str(item.get("local_time") or "")[:16].replace("T", " ")
+            label = (
+                f"{when} · {item['statistic_id']} · "
+                f"{float(item['delta_sum']):g}{unit} ({item['anomaly_type']})"
+            )
+            value = f"{item['statistic_id']}|{item['start_ts']}"
+            options.append(selector.SelectOptionDict(value=value, label=label))
+
+        schema = vol.Schema(
+            {
+                vol.Optional("selected_anomalies", default=[]): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=options,
+                        multiple=True,
+                        mode=selector.SelectSelectorMode.LIST,
+                    )
+                ),
+                vol.Optional(
+                    CONF_DEFAULT_STRATEGY,
+                    default=self._draft.get(CONF_DEFAULT_STRATEGY, DEFAULT_STRATEGY),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=list(REPAIR_STRATEGIES),
+                        translation_key="repair_strategy",
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(
+                    CONF_UPDATE_STATE,
+                    default=self._draft.get(CONF_UPDATE_STATE, DEFAULT_UPDATE_STATE),
+                ): selector.BooleanSelector(),
+                vol.Optional(CONF_BACK, default=False): selector.BooleanSelector(),
+            }
+        )
+        return self.async_show_form(
+            step_id="select_anomalies",
+            data_schema=schema,
+        )
+
+    async def async_step_no_anomalies(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Return to the options menu when no anomalies were found."""
+        return await self.async_step_init()
 
     async def async_step_detection(
         self, user_input: dict[str, Any] | None = None

@@ -46,12 +46,33 @@
         "title": "Energy Spike & Anomaly Cleaner konfigurieren",
         "description": "Wähle einen Bereich zum Bearbeiten. Änderungen bleiben im Menü erhalten, bis du „Speichern & schließen“ wählst.",
         "menu_options": {
+          "select_anomalies": "Einzelne Anomalien prüfen & bereinigen",
           "detection": "Erkennungsregeln",
           "repair": "Reparaturstrategie & state-Update",
           "backups": "Backups & Aufbewahrung",
           "sensor_overrides": "Schwellwerte pro Sensor",
           "excluded": "Ausgeschlossene Energie-Dashboard-Sensoren",
           "save": "Speichern & schließen"
+        }
+      },
+      "select_anomalies": {
+        "title": "Einzelne Anomalien prüfen & bereinigen",
+        "description": "Wähle gezielt nur die echten Ausreißer aus, die bereinigt werden sollen. Vor jeder Änderung wird automatisch ein Backup erstellt.",
+        "data": {
+          "selected_anomalies": "Gefundene Anomalien (bis zu 50 größte)",
+          "default_strategy": "Reparaturstrategie für diese Auswahl",
+          "update_state": "Zusätzlich auch state-Spalte aktualisieren",
+          "back": "Zurück ohne zu reparieren"
+        },
+        "data_description": {
+          "update_state": "Glättet zusätzlich den gespeicherten state-Wert, damit künftige Scans denselben Spike nicht erneut melden."
+        }
+      },
+      "no_anomalies": {
+        "title": "Keine Anomalien gefunden",
+        "description": "Mit den aktuellen Regeln wurden keine Anomalien erkannt.",
+        "data": {
+          "back": "Zurück zum Menü"
         }
       },
       "detection": {

@@ -46,12 +46,33 @@
         "title": "Configure Energy Spike & Anomaly Cleaner",
         "description": "Choose a section to edit. Changes are kept in this menu until you select Save & close.",
         "menu_options": {
+          "select_anomalies": "Review & repair selected anomalies",
           "detection": "Detection rules",
           "repair": "Repair strategy & state update",
           "backups": "Backups & retention",
           "sensor_overrides": "Per-sensor threshold overrides",
           "excluded": "Excluded Energy Dashboard sensors",
           "save": "Save & close"
+        }
+      },
+      "select_anomalies": {
+        "title": "Review & repair selected anomalies",
+        "description": "Check only the genuine spikes you want to repair. An automatic atomic backup is created before any database change.",
+        "data": {
+          "selected_anomalies": "Detected anomalies (up to 50 largest)",
+          "default_strategy": "Repair strategy for this selection",
+          "update_state": "Also update state column (in addition to sum)",
+          "back": "Back without repairing"
+        },
+        "data_description": {
+          "update_state": "Also smooths the stored state value so future scans do not report the same spike again."
+        }
+      },
+      "no_anomalies": {
+        "title": "No anomalies found",
+        "description": "No anomalies were detected with the current rules.",
+        "data": {
+          "back": "Back to menu"
         }
       },
       "detection": {

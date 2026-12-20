@@ -119,6 +119,7 @@ ATTR_ANOMALY_TYPES: Final = "anomaly_types"
 DATA_LAST_SCAN: Final = "last_scan"
 DATA_LAST_SCAN_ANOMALIES: Final = "last_scan_anomalies"
 DATA_SELECTED_ANOMALY: Final = "selected_anomaly"
+DATA_SELECTED_NEGATIVE_JUMP: Final = "selected_negative_jump"
 DATA_BACKUP_COUNT: Final = "backup_count"
 DATA_BACKUP_SUMMARIES: Final = "backup_summaries"
 MAX_BACKUP_SUMMARIES_ATTR: Final = 20

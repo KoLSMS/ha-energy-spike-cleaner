@@ -9,7 +9,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DATA_SELECTED_ANOMALY, DOMAIN, NAME, NOTIFICATION_ID
+from .const import (
+    DATA_SELECTED_ANOMALY,
+    DATA_SELECTED_NEGATIVE_JUMP,
+    DOMAIN,
+    NAME,
+    NOTIFICATION_ID,
+)
 from .services import (
     async_apply_dashboard_fix,
     async_apply_selected_targets,
@@ -29,6 +35,7 @@ async def async_setup_entry(
         [
             ScanEnergyDashboardButton(entry),
             RepairSelectedAnomalyButton(entry),
+            RepairSelectedNegativeJumpButton(entry),
             RepairNegativeJumpsButton(entry),
             ApplyFixButton(entry),
             UndoLatestBackupButton(entry),
@@ -94,6 +101,45 @@ class RepairSelectedAnomalyButton(_BaseCleanerButton):
                     "Energy Spike Cleaner: Keine Anomalie gewählt"
                     if de
                     else "Energy Spike Cleaner: No anomaly selected"
+                ),
+                notification_id=NOTIFICATION_ID,
+            )
+            return
+        stat_id, ts_str = selected_key.rsplit("|", 1)
+        await async_apply_selected_targets(
+            self.hass,
+            [{"statistic_id": stat_id, "start_ts": float(ts_str)}],
+        )
+
+
+class RepairSelectedNegativeJumpButton(_BaseCleanerButton):
+    """Repairs only the negative jump currently picked in the negative dropdown."""
+
+    _attr_translation_key = "repair_selected_negative_jump"
+    _attr_icon = "mdi:wrench-outline"
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry)
+        self._attr_unique_id = f"{entry.entry_id}_repair_selected_negative_jump"
+
+    async def async_press(self) -> None:
+        """Apply a targeted repair to the selected negative jump with an atomic backup."""
+        selected_key: str | None = self.hass.data.get(DOMAIN, {}).get(
+            DATA_SELECTED_NEGATIVE_JUMP
+        )
+        de = (self.hass.config.language or "").lower().startswith("de")
+        if not selected_key or "|" not in selected_key:
+            persistent_notification.async_create(
+                self.hass,
+                (
+                    "Bitte zuerst scannen und im Auswahlfeld einen negativen Sprung wählen."
+                    if de
+                    else "Please run a scan first and pick a negative jump from the dropdown."
+                ),
+                title=(
+                    "Energy Spike Cleaner: Kein negativer Sprung gewählt"
+                    if de
+                    else "Energy Spike Cleaner: No negative jump selected"
                 ),
                 notification_id=NOTIFICATION_ID,
             )

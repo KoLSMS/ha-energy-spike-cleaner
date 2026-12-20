@@ -1,4 +1,4 @@
-"""Select entity for picking a single detected anomaly on the device page."""
+"""Select entities for picking positive anomalies and negative jumps separately."""
 
 from __future__ import annotations
 
@@ -12,8 +12,10 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
+    ANOMALY_NEGATIVE_JUMP,
     DATA_LAST_SCAN_ANOMALIES,
     DATA_SELECTED_ANOMALY,
+    DATA_SELECTED_NEGATIVE_JUMP,
     DOMAIN,
     NAME,
     localize_anomaly_type,
@@ -34,15 +36,19 @@ def format_anomaly_option(item: dict[str, Any], *, is_de: bool = False) -> str:
     )
 
 
-def _option_map(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
+def _option_map(
+    hass: HomeAssistant, *, negative_only: bool
+) -> dict[str, dict[str, Any]]:
     cached: list[dict[str, Any]] = list(
         hass.data.get(DOMAIN, {}).get(DATA_LAST_SCAN_ANOMALIES) or []
     )
     is_de = (hass.config.language or "").lower().startswith("de")
     mapping: dict[str, dict[str, Any]] = {}
     for item in cached:
+        is_neg = item.get("anomaly_type") == ANOMALY_NEGATIVE_JUMP
+        if negative_only != is_neg:
+            continue
         label = format_anomaly_option(item, is_de=is_de)
-        # Ensure uniqueness if two identical labels ever occur
         unique_label = label
         suffix = 2
         while unique_label in mapping:
@@ -58,19 +64,24 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up select entities for Energy Spike & Anomaly Cleaner."""
-    async_add_entities([SelectedAnomalySelect(entry)])
+    async_add_entities(
+        [
+            SelectedAnomalySelect(entry),
+            SelectedNegativeJumpSelect(entry),
+        ]
+    )
 
 
-class SelectedAnomalySelect(SelectEntity):
-    """Allows choosing a single anomaly directly from the device page."""
+class _BaseFilteredAnomalySelect(SelectEntity):
+    """Base dropdown backed by a filtered slice of DATA_LAST_SCAN_ANOMALIES."""
 
     _attr_has_entity_name = True
     _attr_should_poll = False
-    _attr_translation_key = "selected_anomaly"
-    _attr_icon = "mdi:format-list-bulleted"
+    _negative_only: bool
+    _state_key: str
 
-    def __init__(self, entry: ConfigEntry) -> None:
-        self._attr_unique_id = f"{entry.entry_id}_selected_anomaly"
+    def __init__(self, entry: ConfigEntry, suffix: str) -> None:
+        self._attr_unique_id = f"{entry.entry_id}_{suffix}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
             name=NAME,
@@ -87,9 +98,9 @@ class SelectedAnomalySelect(SelectEntity):
         self._sync_default_selection()
 
     def _sync_default_selection(self) -> None:
-        mapping = _option_map(self.hass)
+        mapping = _option_map(self.hass, negative_only=self._negative_only)
         domain_data = self.hass.data.setdefault(DOMAIN, {})
-        current_key: str | None = domain_data.get(DATA_SELECTED_ANOMALY)
+        current_key: str | None = domain_data.get(self._state_key)
         valid_keys = {
             f"{item['statistic_id']}|{item['start_ts']}" for item in mapping.values()
         }
@@ -97,11 +108,11 @@ class SelectedAnomalySelect(SelectEntity):
             return
         if mapping:
             first_item = next(iter(mapping.values()))
-            domain_data[DATA_SELECTED_ANOMALY] = (
+            domain_data[self._state_key] = (
                 f"{first_item['statistic_id']}|{first_item['start_ts']}"
             )
         else:
-            domain_data[DATA_SELECTED_ANOMALY] = None
+            domain_data[self._state_key] = None
 
     @callback
     def _handle_update(self) -> None:
@@ -110,32 +121,56 @@ class SelectedAnomalySelect(SelectEntity):
 
     @property
     def options(self) -> list[str]:
-        mapping = _option_map(self.hass)
+        mapping = _option_map(self.hass, negative_only=self._negative_only)
         return list(mapping.keys()) if mapping else [EMPTY_OPTION]
 
     @property
     def current_option(self) -> str | None:
-        mapping = _option_map(self.hass)
+        mapping = _option_map(self.hass, negative_only=self._negative_only)
         if not mapping:
             return EMPTY_OPTION
-        current_key = self.hass.data.get(DOMAIN, {}).get(DATA_SELECTED_ANOMALY)
+        current_key = self.hass.data.get(DOMAIN, {}).get(self._state_key)
         for label, item in mapping.items():
             if f"{item['statistic_id']}|{item['start_ts']}" == current_key:
                 return label
         first_label = next(iter(mapping.keys()))
         first_item = mapping[first_label]
-        self.hass.data.setdefault(DOMAIN, {})[DATA_SELECTED_ANOMALY] = (
+        self.hass.data.setdefault(DOMAIN, {})[self._state_key] = (
             f"{first_item['statistic_id']}|{first_item['start_ts']}"
         )
         return first_label
 
     async def async_select_option(self, option: str) -> None:
-        mapping = _option_map(self.hass)
+        mapping = _option_map(self.hass, negative_only=self._negative_only)
         item = mapping.get(option)
         if item is not None:
-            self.hass.data.setdefault(DOMAIN, {})[DATA_SELECTED_ANOMALY] = (
+            self.hass.data.setdefault(DOMAIN, {})[self._state_key] = (
                 f"{item['statistic_id']}|{item['start_ts']}"
             )
         else:
-            self.hass.data.setdefault(DOMAIN, {})[DATA_SELECTED_ANOMALY] = None
+            self.hass.data.setdefault(DOMAIN, {})[self._state_key] = None
         self.async_write_ha_state()
+
+
+class SelectedAnomalySelect(_BaseFilteredAnomalySelect):
+    """Dropdown containing non-negative anomalies (outliers, thresholds, zero drops)."""
+
+    _attr_translation_key = "selected_anomaly"
+    _attr_icon = "mdi:trending-up"
+    _negative_only = False
+    _state_key = DATA_SELECTED_ANOMALY
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry, "selected_anomaly")
+
+
+class SelectedNegativeJumpSelect(_BaseFilteredAnomalySelect):
+    """Dropdown containing strictly negative_jump anomalies."""
+
+    _attr_translation_key = "selected_negative_jump"
+    _attr_icon = "mdi:trending-down"
+    _negative_only = True
+    _state_key = DATA_SELECTED_NEGATIVE_JUMP
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry, "selected_negative_jump")

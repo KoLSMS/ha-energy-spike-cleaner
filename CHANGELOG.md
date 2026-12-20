@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.0
+
+- Split the device-page dropdown into two dedicated lists: **`Selected anomaly (positive)`** (outliers, thresholds, zero drops) and **`Selected negative jump`** (strictly `negative_jump`), each paired with its own single-item repair button.
+
 ## 1.4.1
 
 - Clarified the bulk repair button label from **Repair anomalies (with backup)** / **Anomalien reparieren (mit Backup)** to **Repair all anomalies (with backup)** / **Alle Anomalien reparieren (mit Backup)**.

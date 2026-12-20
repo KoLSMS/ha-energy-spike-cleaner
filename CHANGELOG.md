@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0
+
+- Separated **Negative jumps** (`negative_jump`) from **Positive outliers / limits** (`outlier` + `threshold_exceeded`) with two new diagnostic sensors (both using `RestoreEntity`).
+- Added a dedicated **`Repair negative jumps only`** / **`Nur negative Sprünge reparieren`** button on the device page so negative meter glitches can be cleaned in one click without touching normal positive peaks (like washing machine cycles).
+- Added optional **`anomaly_types`** filter support to `scan` and `fix` services.
+
 ## 1.3.2
 
 - Localized anomaly type labels (`Ausreißer` / `Outlier`, `Negativer Sprung` / `Negative jump`, `0-Einbruch` / `Zero drop`, `Limit überschritten` / `Threshold exceeded`) in the device dropdown, the selective repair checklist, and persistent notifications.

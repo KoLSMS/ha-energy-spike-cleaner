@@ -163,6 +163,9 @@
       "repair_selected": {
         "name": "Ausgewählte Anomalie reparieren"
       },
+      "repair_negative_jumps": {
+        "name": "Nur negative Sprünge reparieren"
+      },
       "apply_fix": {
         "name": "Anomalien reparieren (mit Backup)"
       },
@@ -178,6 +181,12 @@
     "sensor": {
       "last_scan_anomalies": {
         "name": "Anomalien letzter Scan"
+      },
+      "negative_jumps": {
+        "name": "Negative Sprünge"
+      },
+      "positive_anomalies": {
+        "name": "Positive Ausreißer / Limits"
       },
       "backup_count": {
         "name": "Gespeicherte Backups"

@@ -163,6 +163,9 @@
       "repair_selected": {
         "name": "Repair selected anomaly"
       },
+      "repair_negative_jumps": {
+        "name": "Repair negative jumps only"
+      },
       "apply_fix": {
         "name": "Repair anomalies (with backup)"
       },
@@ -178,6 +181,12 @@
     "sensor": {
       "last_scan_anomalies": {
         "name": "Last scan anomalies"
+      },
+      "negative_jumps": {
+        "name": "Negative jumps"
+      },
+      "positive_anomalies": {
+        "name": "Positive outliers / limits"
       },
       "backup_count": {
         "name": "Stored backups"

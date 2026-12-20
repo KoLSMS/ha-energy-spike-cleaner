@@ -95,6 +95,11 @@ scan:
           max: 10
           step: 0.001
           mode: box
+    anomaly_types:
+      name: Filter by anomaly types
+      description: Optional list (negative_jump, zero_drop, threshold_exceeded, outlier).
+      selector:
+        object:
 
 fix:
   name: Repair detected anomalies

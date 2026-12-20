@@ -131,9 +131,12 @@ data:
 | `button.energy_spike_cleaner_scan_energy_dashboard_preview` | Runs a read-only preview scan across all configured Energy Dashboard statistics and creates a summary notification. |
 | `select.energy_spike_cleaner_selected_anomaly` | Dropdown on the device page to pick a single detected anomaly from the last scan. |
 | `button.energy_spike_cleaner_repair_selected_anomaly` | Repairs only the anomaly currently selected in the dropdown (with automatic atomic backup). |
+| `button.energy_spike_cleaner_repair_negative_jumps_only` | Repairs strictly negative jumps (`negative_jump`) without touching positive outliers or thresholds. |
 | `button.energy_spike_cleaner_repair_anomalies_with_backup` | Creates an atomic JSON backup and applies configured repairs to Energy Dashboard statistics. |
 | `button.energy_spike_cleaner_undo_latest_backup` | Reverts the last applied repair (using the newest active backup) and shows a result notification. |
-| `sensor.energy_spike_cleaner_last_scan_anomalies` | Number of anomalies found in the last scan (`by_type`, `by_sensor`, and `top_anomalies` in attributes). |
+| `sensor.energy_spike_cleaner_last_scan_anomalies` | Total anomalies found in the last scan (`by_type`, `by_sensor`, and `top_anomalies` in attributes). |
+| `sensor.energy_spike_cleaner_negative_jumps` | Separate count of detected negative jumps from the last scan (restored across restarts). |
+| `sensor.energy_spike_cleaner_positive_outliers_limits` | Separate count of detected positive outliers / threshold breaches (restored across restarts). |
 | `sensor.energy_spike_cleaner_stored_backups` | Number of stored atomic JSON backups (latest 20 summaries incl. `backup_id` & `reverted_at` in attributes). |
 
 > [!TIP]

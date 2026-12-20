@@ -113,6 +113,7 @@ ATTR_SCALE_FOR_GAPS: Final = "scale_for_gaps"
 ATTR_MIN_GAP_HOURS: Final = "min_gap_hours"
 ATTR_EPSILON: Final = "epsilon"
 ATTR_DELETE_AFTER_UNDO: Final = "delete_after_undo"
+ATTR_ANOMALY_TYPES: Final = "anomaly_types"
 
 # Signals / runtime data keys
 DATA_LAST_SCAN: Final = "last_scan"

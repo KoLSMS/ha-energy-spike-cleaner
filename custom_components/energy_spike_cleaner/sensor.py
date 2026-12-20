@@ -32,6 +32,8 @@ async def async_setup_entry(
     async_add_entities(
         [
             LastScanAnomaliesSensor(entry),
+            NegativeJumpsSensor(entry),
+            PositiveAnomaliesSensor(entry),
             BackupCountSensor(entry),
         ]
     )
@@ -104,6 +106,58 @@ class LastScanAnomaliesSensor(_BaseCleanerSensor, RestoreEntity):
         if isinstance(data, dict):
             return dict(data)
         return dict(self._restored_attrs)
+
+
+class _RestoredScanCountSensor(_BaseCleanerSensor, RestoreEntity):
+    """Base diagnostic sensor reading a count key from DATA_LAST_SCAN with restore."""
+
+    _count_key: str
+
+    def __init__(self, entry: ConfigEntry, suffix: str) -> None:
+        super().__init__(entry)
+        self._attr_unique_id = f"{entry.entry_id}_{suffix}"
+        self._restored_value: int | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self.hass.data.get(DOMAIN, {}).get(DATA_LAST_SCAN) is not None:
+            return
+        last_state = await self.async_get_last_state()
+        if last_state is None or last_state.state in ("unknown", "unavailable", ""):
+            return
+        try:
+            self._restored_value = int(float(last_state.state))
+        except (TypeError, ValueError):
+            self._restored_value = None
+
+    @property
+    def native_value(self) -> int | None:
+        data = self.hass.data.get(DOMAIN, {}).get(DATA_LAST_SCAN)
+        if isinstance(data, dict):
+            return int(data.get(self._count_key, 0))
+        return self._restored_value
+
+
+class NegativeJumpsSensor(_RestoredScanCountSensor):
+    """Reports the number of negative_jump anomalies from the last scan."""
+
+    _attr_translation_key = "negative_jumps"
+    _attr_icon = "mdi:trending-down"
+    _count_key = "negative_jump_count"
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry, "negative_jumps")
+
+
+class PositiveAnomaliesSensor(_RestoredScanCountSensor):
+    """Reports the number of positive outlier/threshold anomalies from the last scan."""
+
+    _attr_translation_key = "positive_anomalies"
+    _attr_icon = "mdi:trending-up"
+    _count_key = "positive_anomaly_count"
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry, "positive_anomalies")
 
 
 class BackupCountSensor(_BaseCleanerSensor):

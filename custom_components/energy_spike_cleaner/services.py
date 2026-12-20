@@ -29,6 +29,11 @@ from .backup import (
     prune_backups,
 )
 from .const import (
+    ANOMALY_NEGATIVE_JUMP,
+    ANOMALY_OUTLIER,
+    ANOMALY_THRESHOLD,
+    ANOMALY_ZERO_DROP,
+    ATTR_ANOMALY_TYPES,
     ATTR_BACKUP_ID,
     ATTR_DELETE_AFTER_UNDO,
     ATTR_DETECT_NEGATIVE_JUMPS,
@@ -126,6 +131,10 @@ _COMMON_SCAN_FIELDS: dict[Any, Any] = {
     vol.Optional(ATTR_SCALE_FOR_GAPS, default=True): cv.boolean,
     vol.Optional(ATTR_EPSILON): vol.All(vol.Coerce(float), vol.Range(min=0.0)),
     vol.Optional(ATTR_STRATEGY): vol.In(REPAIR_STRATEGIES),
+    vol.Optional(ATTR_ANOMALY_TYPES): vol.All(
+        cv.ensure_list,
+        [vol.In([ANOMALY_NEGATIVE_JUMP, ANOMALY_ZERO_DROP, ANOMALY_THRESHOLD, ANOMALY_OUTLIER])],
+    ),
 }
 
 SERVICE_SCAN_SCHEMA = vol.Schema(_COMMON_SCAN_FIELDS)
@@ -340,6 +349,11 @@ async def _run_scan(
         )
         all_anomalies.extend(_attach_local_time_anomaly(a) for a in detected)
 
+    allowed_types = call_data.get(ATTR_ANOMALY_TYPES)
+    if allowed_types:
+        allowed_set = set(allowed_types)
+        all_anomalies = [a for a in all_anomalies if a.anomaly_type in allowed_set]
+
     plan = [
         _attach_local_time_change(c)
         for c in build_fix_plan(
@@ -405,6 +419,10 @@ def _build_scan_summary(
     return {
         **meta,
         "anomaly_count": len(anomalies),
+        "negative_jump_count": by_type.get(ANOMALY_NEGATIVE_JUMP, 0),
+        "positive_anomaly_count": by_type.get(ANOMALY_OUTLIER, 0)
+        + by_type.get(ANOMALY_THRESHOLD, 0),
+        "zero_drop_count": by_type.get(ANOMALY_ZERO_DROP, 0),
         "planned_change_count": len(plan),
         "total_suggested_adjustment": round(sum(c.adjustment for c in plan), 6),
         "by_type": by_type,
@@ -825,6 +843,56 @@ async def async_apply_selected_targets(
             "Keine der ausgewählten Anomalien konnte angewendet werden."
             if de
             else "None of the selected anomalies could be applied."
+        )
+    persistent_notification.async_create(
+        hass, msg, title=title, notification_id=NOTIFICATION_ID
+    )
+    return result
+
+
+async def async_repair_negative_jumps(hass: HomeAssistant) -> dict[str, Any]:
+    """Repair strictly negative_jump anomalies across Energy Dashboard statistics."""
+    backup_dir: Path | None = hass.data.get(DOMAIN, {}).get("backup_dir")
+    if backup_dir is None:
+        raise ServiceValidationError("Backup directory not initialized.")
+    result = await _execute_fix_internal(
+        hass,
+        backup_dir,
+        {ATTR_DRY_RUN: False, ATTR_ANOMALY_TYPES: [ANOMALY_NEGATIVE_JUMP]},
+    )
+    de = _is_de(hass)
+    if result["applied"]:
+        summary = result["summary"]
+        # Remove repaired negative jumps from cached list
+        cached = hass.data.get(DOMAIN, {}).get(DATA_LAST_SCAN_ANOMALIES) or []
+        hass.data.setdefault(DOMAIN, {})[DATA_LAST_SCAN_ANOMALIES] = [
+            item for item in cached if item.get("anomaly_type") != ANOMALY_NEGATIVE_JUMP
+        ]
+        async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
+        title = (
+            "Energy Spike Cleaner: Negative Sprünge bereinigt"
+            if de
+            else "Energy Spike Cleaner: Negative jumps repaired"
+        )
+        msg = (
+            f"**{summary['change_count']}** negative Sprünge bereinigt "
+            f"(Gesamtkorrektur: `{summary['total_adjustment']}`).\n"
+            f"Backup-ID: `{result['backup_id']}`"
+            if de
+            else f"Repaired **{summary['change_count']}** negative jumps "
+            f"(total adjustment: `{summary['total_adjustment']}`).\n"
+            f"Backup ID: `{result['backup_id']}`"
+        )
+    else:
+        title = (
+            "Energy Spike Cleaner: Keine negativen Sprünge"
+            if de
+            else "Energy Spike Cleaner: No negative jumps"
+        )
+        msg = (
+            "Es wurden keine negativen Sprünge zum Bereinigen gefunden."
+            if de
+            else "No negative jumps found to repair."
         )
     persistent_notification.async_create(
         hass, msg, title=title, notification_id=NOTIFICATION_ID

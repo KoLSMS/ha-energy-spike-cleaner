@@ -13,6 +13,7 @@ from .const import DATA_SELECTED_ANOMALY, DOMAIN, NAME, NOTIFICATION_ID
 from .services import (
     async_apply_dashboard_fix,
     async_apply_selected_targets,
+    async_repair_negative_jumps,
     async_run_dashboard_scan_preview,
     async_undo_latest_backup,
 )
@@ -28,6 +29,7 @@ async def async_setup_entry(
         [
             ScanEnergyDashboardButton(entry),
             RepairSelectedAnomalyButton(entry),
+            RepairNegativeJumpsButton(entry),
             ApplyFixButton(entry),
             UndoLatestBackupButton(entry),
         ]
@@ -101,6 +103,21 @@ class RepairSelectedAnomalyButton(_BaseCleanerButton):
             self.hass,
             [{"statistic_id": stat_id, "start_ts": float(ts_str)}],
         )
+
+
+class RepairNegativeJumpsButton(_BaseCleanerButton):
+    """Repairs strictly negative_jump anomalies without touching positive outliers."""
+
+    _attr_translation_key = "repair_negative_jumps"
+    _attr_icon = "mdi:trending-down"
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry)
+        self._attr_unique_id = f"{entry.entry_id}_repair_negative_jumps"
+
+    async def async_press(self) -> None:
+        """Create an atomic backup and repair only negative jumps."""
+        await async_repair_negative_jumps(self.hass)
 
 
 class ApplyFixButton(_BaseCleanerButton):

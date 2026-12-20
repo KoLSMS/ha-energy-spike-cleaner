@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timedelta
 import logging
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
@@ -37,6 +39,7 @@ from .const import (
     ATTR_MAX_DELTA_PER_HOUR,
     ATTR_OUTLIER_ENABLED,
     ATTR_OUTLIER_FACTOR,
+    ATTR_OUTLIER_MIN_ABS_DELTA,
     ATTR_SCALE_FOR_GAPS,
     ATTR_START_TIME,
     ATTR_STATISTIC_IDS,
@@ -55,6 +58,7 @@ from .const import (
     CONF_MAX_DELTA_PER_HOUR,
     CONF_OUTLIER_ENABLED,
     CONF_OUTLIER_FACTOR,
+    CONF_OUTLIER_MIN_ABS_DELTA,
     CONF_OUTLIER_MIN_SAMPLES,
     CONF_SENSOR_OVERRIDES,
     CONF_UPDATE_STATE,
@@ -70,11 +74,14 @@ from .const import (
     DEFAULT_MAX_DELTA_PER_HOUR,
     DEFAULT_OUTLIER_ENABLED,
     DEFAULT_OUTLIER_FACTOR,
+    DEFAULT_OUTLIER_MIN_ABS_DELTA,
     DEFAULT_OUTLIER_MIN_SAMPLES,
     DEFAULT_STRATEGY,
     DEFAULT_UPDATE_STATE,
     DOMAIN,
     MAX_BACKUP_SUMMARIES_ATTR,
+    MAX_TOP_ANOMALIES_ATTR,
+    NOTIFICATION_ID,
     REPAIR_STRATEGIES,
     SERVICE_FIX,
     SERVICE_LIST_BACKUPS,
@@ -110,6 +117,9 @@ _COMMON_SCAN_FIELDS: dict[Any, Any] = {
     vol.Optional(ATTR_MAX_DELTA_PER_HOUR): vol.Coerce(float),
     vol.Optional(ATTR_OUTLIER_ENABLED): cv.boolean,
     vol.Optional(ATTR_OUTLIER_FACTOR): vol.All(vol.Coerce(float), vol.Range(min=1.5)),
+    vol.Optional(ATTR_OUTLIER_MIN_ABS_DELTA): vol.All(
+        vol.Coerce(float), vol.Range(min=0.0)
+    ),
     vol.Optional(ATTR_SCALE_FOR_GAPS, default=True): cv.boolean,
     vol.Optional(ATTR_EPSILON): vol.All(vol.Coerce(float), vol.Range(min=0.0)),
     vol.Optional(ATTR_STRATEGY): vol.In(REPAIR_STRATEGIES),
@@ -197,6 +207,14 @@ def _build_detection_config(
         ),
         outlier_min_samples=int(
             settings.get(CONF_OUTLIER_MIN_SAMPLES, DEFAULT_OUTLIER_MIN_SAMPLES)
+        ),
+        outlier_min_abs_delta=float(
+            call_data.get(
+                ATTR_OUTLIER_MIN_ABS_DELTA,
+                settings.get(
+                    CONF_OUTLIER_MIN_ABS_DELTA, DEFAULT_OUTLIER_MIN_ABS_DELTA
+                ),
+            )
         ),
         scale_for_gaps=bool(call_data.get(ATTR_SCALE_FOR_GAPS, True)),
         expected_step_seconds=step_seconds,
@@ -358,21 +376,359 @@ def _update_backup_state(hass: HomeAssistant, backup_dir: Path) -> int:
     return len(records)
 
 
-async def async_run_dashboard_scan_preview(hass: HomeAssistant) -> dict[str, Any]:
-    """Run a read-only scan across configured Energy Dashboard statistics."""
-    anomalies, plan, _points, warnings, meta = await _run_scan(hass, {})
-    total_adjustment = round(sum(c.adjustment for c in plan), 6)
-    summary = {
+def _build_scan_summary(
+    meta: dict[str, Any],
+    anomalies: list[Anomaly],
+    plan: list[PlannedChange],
+) -> dict[str, Any]:
+    """Build a compact, recorder-safe summary dict with sensor/type breakdowns."""
+    by_type = dict(Counter(a.anomaly_type for a in anomalies))
+    by_sensor = dict(Counter(a.statistic_id for a in anomalies).most_common(20))
+    adj_by_key = {(c.statistic_id, c.start_ts): c.adjustment for c in plan}
+    top = sorted(anomalies, key=lambda a: abs(a.delta_sum), reverse=True)[
+        :MAX_TOP_ANOMALIES_ATTR
+    ]
+    top_anomalies = [
+        {
+            "statistic_id": a.statistic_id,
+            "local_time": a.local_time,
+            "type": a.anomaly_type,
+            "delta": a.delta_sum,
+            "adjustment": adj_by_key.get((a.statistic_id, a.start_ts)),
+            "unit": a.unit_of_measurement,
+        }
+        for a in top
+    ]
+    return {
         **meta,
         "anomaly_count": len(anomalies),
         "planned_change_count": len(plan),
-        "total_suggested_adjustment": total_adjustment,
+        "total_suggested_adjustment": round(sum(c.adjustment for c in plan), 6),
+        "by_type": by_type,
+        "by_sensor": by_sensor,
+        "top_anomalies": top_anomalies,
     }
+
+
+def _is_de(hass: HomeAssistant) -> bool:
+    return (hass.config.language or "").lower().startswith("de")
+
+
+def _notify_scan_preview(
+    hass: HomeAssistant, summary: dict[str, Any], warnings: list[str]
+) -> None:
+    """Create a human-readable persistent notification summarizing the scan."""
+    de = _is_de(hass)
+    count = int(summary.get("anomaly_count", 0))
+    scanned = int(summary.get("scanned_count", 0))
+    if count == 0:
+        title = (
+            "Energy Spike Cleaner: Keine Anomalien"
+            if de
+            else "Energy Spike Cleaner: No anomalies"
+        )
+        msg = (
+            f"{scanned} Energie-Dashboard-Statistiken geprüft – keine Anomalien gefunden."
+            if de
+            else f"Scanned {scanned} Energy Dashboard statistics — no anomalies found."
+        )
+        persistent_notification.async_create(
+            hass, msg, title=title, notification_id=NOTIFICATION_ID
+        )
+        return
+
+    lines: list[str] = []
+    if de:
+        title = f"Energy Spike Cleaner: {count} Anomalien (Vorschau)"
+        lines.append(
+            f"**{scanned}** Statistiken geprüft (`{summary.get('strategy')}`) – "
+            f"**{count}** Anomalien gefunden. *Es wurde noch nichts geändert.*"
+        )
+        lines.append("")
+        lines.append("**Nach Typ:** " + ", ".join(f"`{k}`: {v}" for k, v in summary.get("by_type", {}).items()))
+        lines.append("")
+        lines.append("**Nach Sensor:**")
+    else:
+        title = f"Energy Spike Cleaner: {count} anomalies (preview)"
+        lines.append(
+            f"Scanned **{scanned}** statistics (`{summary.get('strategy')}`) — "
+            f"**{count}** anomalies found. *Nothing was modified yet.*"
+        )
+        lines.append("")
+        lines.append("**By type:** " + ", ".join(f"`{k}`: {v}" for k, v in summary.get("by_type", {}).items()))
+        lines.append("")
+        lines.append("**By sensor:**")
+
+    for sid, cnt in list(summary.get("by_sensor", {}).items())[:10]:
+        lines.append(f"- `{sid}`: **{cnt}**")
+
+    top = summary.get("top_anomalies") or []
+    if top:
+        lines.append("")
+        lines.append("**Größte Treffer:**" if de else "**Largest anomalies:**")
+        lines.append("| Sensor | Zeit | Typ | Delta | Korrektur |" if de else "| Sensor | Time | Type | Delta | Adjustment |")
+        lines.append("|---|---|---|---:|---:|")
+        for item in top[:10]:
+            unit = f" {item['unit']}" if item.get("unit") else ""
+            when = str(item.get("local_time") or "")[:16].replace("T", " ")
+            adj = item.get("adjustment")
+            adj_str = f"{adj:g}{unit}" if adj is not None else "—"
+            lines.append(
+                f"| `{item['statistic_id']}` | {when} | `{item['type']}` | "
+                f"{item['delta']:g}{unit} | {adj_str} |"
+            )
+
+    if warnings:
+        lines.append("")
+        lines.append("**Hinweise:**" if de else "**Warnings:**")
+        for w in warnings[:5]:
+            lines.append(f"- {w}")
+
+    lines.append("")
+    if de:
+        lines.append(
+            "Tipp: Falls viele Fehlalarme dabei sind, prüfe in den **Optionen** "
+            "das *Mindest-Delta für Ausreißer*, den *Ausreißer-Faktor* oder "
+            "schließe einzelne Sensoren aus."
+        )
+    else:
+        lines.append(
+            "Tip: If many look like false positives, adjust *Minimum delta for outliers*, "
+            "*Outlier factor*, or exclude sensors in **Configure**."
+        )
+
+    persistent_notification.async_create(
+        hass, "\n".join(lines), title=title, notification_id=NOTIFICATION_ID
+    )
+
+
+async def _execute_fix_internal(
+    hass: HomeAssistant,
+    backup_dir: Path,
+    call_data: dict[str, Any],
+) -> dict[str, Any]:
+    settings = _get_entry_settings(hass)
+    dry_run: bool = bool(call_data.get(ATTR_DRY_RUN, True))
+    update_state: bool = bool(
+        call_data.get(
+            ATTR_UPDATE_STATE,
+            settings.get(CONF_UPDATE_STATE, DEFAULT_UPDATE_STATE),
+        )
+    )
+    targets = call_data.get(ATTR_TARGETS)
+
+    _anomalies, plan, _points, warnings, meta = await _run_scan(hass, call_data)
+
+    if targets:
+        allowed = {(t["statistic_id"], float(t["start_ts"])) for t in targets}
+        plan = [c for c in plan if (c.statistic_id, c.start_ts) in allowed]
+
+    if not plan:
+        return {
+            "applied": False,
+            "dry_run": dry_run,
+            "backup_id": None,
+            "summary": {**meta, "change_count": 0, "total_adjustment": 0.0},
+            "changes": [],
+            "warnings": warnings,
+        }
+
+    total_adjustment = round(sum(c.adjustment for c in plan), 6)
+    if dry_run:
+        return {
+            "applied": False,
+            "dry_run": True,
+            "backup_id": None,
+            "summary": {
+                **meta,
+                "change_count": len(plan),
+                "total_adjustment": total_adjustment,
+                "update_state": update_state,
+            },
+            "changes": [c.to_dict() for c in plan],
+            "warnings": warnings,
+        }
+
+    backup_entries = [
+        BackupEntry(
+            statistic_id=c.statistic_id,
+            table=c.table,
+            unit_of_measurement=c.unit_of_measurement,
+            start_ts=c.start_ts,
+            old_state=c.old_state,
+            new_state=c.new_state if update_state else c.old_state,
+            old_sum=c.old_sum,
+            applied_adjustment=c.adjustment,
+            state_updated=bool(update_state and c.new_state is not None),
+        )
+        for c in plan
+    ]
+    try:
+        backup_record = await hass.async_add_executor_job(
+            lambda: create_backup(
+                backup_dir,
+                strategy=meta["strategy"],
+                update_state=update_state,
+                entries=backup_entries,
+            )
+        )
+    except Exception as err:
+        raise ServiceValidationError(
+            f"Backup failed; database was not modified: {err}"
+        ) from err
+
+    for change in plan:
+        if abs(change.adjustment) > 0:
+            apply_sum_adjustment(
+                hass,
+                statistic_id=change.statistic_id,
+                start_ts=change.start_ts,
+                adjustment=change.adjustment,
+                unit_of_measurement=change.unit_of_measurement,
+            )
+        if update_state and change.new_state is not None:
+            updated_rows = await async_update_statistic_state(
+                hass,
+                statistic_id=change.statistic_id,
+                start_ts=change.start_ts,
+                new_state=change.new_state,
+                table=change.table,
+            )
+            if updated_rows == 0:
+                warnings.append(
+                    f"State row not found for {change.statistic_id} at {change.local_time}."
+                )
+
+    max_count = int(
+        settings.get(CONF_BACKUP_RETENTION_COUNT, DEFAULT_BACKUP_RETENTION_COUNT)
+    )
+    max_days = int(
+        settings.get(CONF_BACKUP_RETENTION_DAYS, DEFAULT_BACKUP_RETENTION_DAYS)
+    )
+    await hass.async_add_executor_job(
+        lambda: prune_backups(backup_dir, max_count=max_count, max_age_days=max_days)
+    )
+    await hass.async_add_executor_job(_update_backup_state, hass, backup_dir)
+    async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
+
+    return {
+        "applied": True,
+        "dry_run": False,
+        "backup_id": backup_record.backup_id,
+        "summary": {
+            **meta,
+            "change_count": len(plan),
+            "total_adjustment": total_adjustment,
+            "update_state": update_state,
+        },
+        "changes": [c.to_dict() for c in plan],
+        "warnings": warnings,
+    }
+
+
+async def _execute_undo_internal(
+    hass: HomeAssistant,
+    backup_dir: Path,
+    *,
+    backup_id: str,
+    dry_run: bool = True,
+    delete_after_undo: bool = False,
+) -> dict[str, Any]:
+    try:
+        record = await hass.async_add_executor_job(load_backup, backup_dir, backup_id)
+    except FileNotFoundError as err:
+        raise ServiceValidationError(f"Backup '{backup_id}' not found.") from err
+    except ValueError as err:
+        raise ServiceValidationError(f"Invalid backup ID '{backup_id}'.") from err
+
+    warnings: list[str] = []
+    if record.is_reverted:
+        warnings.append(
+            f"Backup '{backup_id}' was already reverted at {record.reverted_at}."
+        )
+    newer = await hass.async_add_executor_job(
+        find_newer_overlapping_backups, backup_dir, record
+    )
+    if newer:
+        warnings.append(
+            "Newer active backups modified the same statistics "
+            f"({', '.join(newer)}). Consider undoing newest backups first (LIFO)."
+        )
+
+    reverted = [
+        {
+            "statistic_id": e.statistic_id,
+            "table": e.table,
+            "start_ts": e.start_ts,
+            "local_time": _format_local(e.start_ts),
+            "revert_adjustment": round(-e.applied_adjustment, 6),
+            "restore_state": e.old_state if e.state_updated else None,
+        }
+        for e in record.entries
+    ]
+
+    if dry_run:
+        return {
+            "restored": False,
+            "dry_run": True,
+            "backup_id": backup_id,
+            "already_reverted": record.is_reverted,
+            "delete_after_undo": delete_after_undo,
+            "reverted_points": reverted,
+            "warnings": warnings,
+        }
+
+    for entry in record.entries:
+        if abs(entry.applied_adjustment) > 0:
+            apply_sum_adjustment(
+                hass,
+                statistic_id=entry.statistic_id,
+                start_ts=entry.start_ts,
+                adjustment=-entry.applied_adjustment,
+                unit_of_measurement=entry.unit_of_measurement,
+            )
+        if entry.state_updated and entry.old_state is not None:
+            await async_update_statistic_state(
+                hass,
+                statistic_id=entry.statistic_id,
+                start_ts=entry.start_ts,
+                new_state=entry.old_state,
+                table=entry.table,
+            )
+
+    deleted = False
+    reverted_at: str | None = None
+    if delete_after_undo:
+        deleted = await hass.async_add_executor_job(delete_backup, backup_dir, backup_id)
+    else:
+        updated_record = await hass.async_add_executor_job(
+            mark_backup_reverted, backup_dir, backup_id
+        )
+        reverted_at = updated_record.reverted_at
+
+    await hass.async_add_executor_job(_update_backup_state, hass, backup_dir)
+    async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
+    return {
+        "restored": True,
+        "dry_run": False,
+        "backup_id": backup_id,
+        "reverted_at": reverted_at,
+        "deleted": deleted,
+        "reverted_points": reverted,
+        "warnings": warnings,
+    }
+
+
+async def async_run_dashboard_scan_preview(hass: HomeAssistant) -> dict[str, Any]:
+    """Run a read-only scan across configured Energy Dashboard statistics and notify."""
+    anomalies, plan, _points, warnings, meta = await _run_scan(hass, {})
+    summary = _build_scan_summary(meta, anomalies, plan)
     hass.data.setdefault(DOMAIN, {})[DATA_LAST_SCAN] = {
         "timestamp": dt_util.utcnow().isoformat(),
         **summary,
     }
     async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
+    _notify_scan_preview(hass, summary, warnings)
     return {
         "summary": summary,
         "anomalies": [a.to_dict() for a in anomalies],
@@ -381,20 +737,98 @@ async def async_run_dashboard_scan_preview(hass: HomeAssistant) -> dict[str, Any
     }
 
 
+async def async_apply_dashboard_fix(hass: HomeAssistant) -> dict[str, Any]:
+    """Apply configured fixes across Energy Dashboard statistics with automatic backup."""
+    backup_dir: Path | None = hass.data.get(DOMAIN, {}).get("backup_dir")
+    if backup_dir is None:
+        raise ServiceValidationError("Backup directory not initialized.")
+    result = await _execute_fix_internal(hass, backup_dir, {"dry_run": False})
+    de = _is_de(hass)
+    if result["applied"]:
+        summary = result["summary"]
+        title = (
+            "Energy Spike Cleaner: Reparatur angewendet"
+            if de
+            else "Energy Spike Cleaner: Repair applied"
+        )
+        msg = (
+            f"**{summary['change_count']}** Änderungen angewendet "
+            f"(Gesamtkorrektur: `{summary['total_suggested_adjustment'] if 'total_suggested_adjustment' in summary else summary['total_adjustment']}`).\n"
+            f"Backup-ID: `{result['backup_id']}`"
+            if de
+            else f"Applied **{summary['change_count']}** changes "
+            f"(total adjustment: `{summary['total_adjustment']}`).\n"
+            f"Backup ID: `{result['backup_id']}`"
+        )
+    else:
+        title = (
+            "Energy Spike Cleaner: Nichts zu reparieren"
+            if de
+            else "Energy Spike Cleaner: Nothing to repair"
+        )
+        msg = (
+            "Keine Anomalien zum Reparieren gefunden."
+            if de
+            else "No anomalies found to repair."
+        )
+    persistent_notification.async_create(
+        hass, msg, title=title, notification_id=NOTIFICATION_ID
+    )
+    return result
+
+
+async def async_undo_latest_backup(hass: HomeAssistant) -> dict[str, Any] | None:
+    """Revert the newest non-reverted backup and notify the user."""
+    backup_dir: Path | None = hass.data.get(DOMAIN, {}).get("backup_dir")
+    if backup_dir is None:
+        raise ServiceValidationError("Backup directory not initialized.")
+    records = await hass.async_add_executor_job(list_backups, backup_dir)
+    active = next((r for r in records if not r.is_reverted), None)
+    de = _is_de(hass)
+    if active is None:
+        title = (
+            "Energy Spike Cleaner: Kein aktives Backup"
+            if de
+            else "Energy Spike Cleaner: No active backup"
+        )
+        msg = (
+            "Es gibt kein nicht-zurückgerolltes Backup für Undo."
+            if de
+            else "No un-reverted backup available to undo."
+        )
+        persistent_notification.async_create(
+            hass, msg, title=title, notification_id=NOTIFICATION_ID
+        )
+        return None
+    result = await _execute_undo_internal(
+        hass, backup_dir, backup_id=active.backup_id, dry_run=False
+    )
+    title = (
+        "Energy Spike Cleaner: Undo abgeschlossen"
+        if de
+        else "Energy Spike Cleaner: Undo completed"
+    )
+    msg = (
+        f"Backup `{active.backup_id}` wurde rückgängig gemacht "
+        f"({len(result['reverted_points'])} Punkte)."
+        if de
+        else f"Reverted backup `{active.backup_id}` "
+        f"({len(result['reverted_points'])} points)."
+    )
+    persistent_notification.async_create(
+        hass, msg, title=title, notification_id=NOTIFICATION_ID
+    )
+    return result
+
+
 async def async_register_services(hass: HomeAssistant, backup_dir: Path) -> None:
     """Register admin-only services for energy_spike_cleaner."""
-    hass.data.setdefault(DOMAIN, {})
+    hass.data.setdefault(DOMAIN, {})["backup_dir"] = backup_dir
     await hass.async_add_executor_job(_update_backup_state, hass, backup_dir)
 
     async def handle_scan(call: ServiceCall) -> ServiceResponse:
         anomalies, plan, _points, warnings, meta = await _run_scan(hass, dict(call.data))
-        total_adjustment = round(sum(c.adjustment for c in plan), 6)
-        summary = {
-            **meta,
-            "anomaly_count": len(anomalies),
-            "planned_change_count": len(plan),
-            "total_suggested_adjustment": total_adjustment,
-        }
+        summary = _build_scan_summary(meta, anomalies, plan)
         hass.data[DOMAIN][DATA_LAST_SCAN] = {
             "timestamp": dt_util.utcnow().isoformat(),
             **summary,
@@ -408,218 +842,16 @@ async def async_register_services(hass: HomeAssistant, backup_dir: Path) -> None
         }
 
     async def handle_fix(call: ServiceCall) -> ServiceResponse:
-        settings = _get_entry_settings(hass)
-        dry_run: bool = bool(call.data.get(ATTR_DRY_RUN, True))
-        update_state: bool = bool(
-            call.data.get(
-                ATTR_UPDATE_STATE,
-                settings.get(CONF_UPDATE_STATE, DEFAULT_UPDATE_STATE),
-            )
-        )
-        targets = call.data.get(ATTR_TARGETS)
-
-        _anomalies, plan, _points, warnings, meta = await _run_scan(hass, dict(call.data))
-
-        if targets:
-            allowed = {(t["statistic_id"], float(t["start_ts"])) for t in targets}
-            plan = [c for c in plan if (c.statistic_id, c.start_ts) in allowed]
-
-        if not plan:
-            return {
-                "applied": False,
-                "dry_run": dry_run,
-                "backup_id": None,
-                "summary": {**meta, "change_count": 0, "total_adjustment": 0.0},
-                "changes": [],
-                "warnings": warnings,
-            }
-
-        total_adjustment = round(sum(c.adjustment for c in plan), 6)
-        if dry_run:
-            return {
-                "applied": False,
-                "dry_run": True,
-                "backup_id": None,
-                "summary": {
-                    **meta,
-                    "change_count": len(plan),
-                    "total_adjustment": total_adjustment,
-                    "update_state": update_state,
-                },
-                "changes": [c.to_dict() for c in plan],
-                "warnings": warnings,
-            }
-
-        # 1. Always create an atomic backup FIRST before mutating the recorder DB.
-        backup_entries = [
-            BackupEntry(
-                statistic_id=c.statistic_id,
-                table=c.table,
-                unit_of_measurement=c.unit_of_measurement,
-                start_ts=c.start_ts,
-                old_state=c.old_state,
-                new_state=c.new_state if update_state else c.old_state,
-                old_sum=c.old_sum,
-                applied_adjustment=c.adjustment,
-                state_updated=bool(update_state and c.new_state is not None),
-            )
-            for c in plan
-        ]
-        try:
-            backup_record = await hass.async_add_executor_job(
-                lambda: create_backup(
-                    backup_dir,
-                    strategy=meta["strategy"],
-                    update_state=update_state,
-                    entries=backup_entries,
-                )
-            )
-        except Exception as err:
-            raise ServiceValidationError(
-                f"Backup failed; database was not modified: {err}"
-            ) from err
-
-        # 2. Apply cumulative sum adjustments via HA's official recorder API
-        #    and optionally smooth the `state` column.
-        for change in plan:
-            if abs(change.adjustment) > 0:
-                apply_sum_adjustment(
-                    hass,
-                    statistic_id=change.statistic_id,
-                    start_ts=change.start_ts,
-                    adjustment=change.adjustment,
-                    unit_of_measurement=change.unit_of_measurement,
-                )
-            if update_state and change.new_state is not None:
-                updated_rows = await async_update_statistic_state(
-                    hass,
-                    statistic_id=change.statistic_id,
-                    start_ts=change.start_ts,
-                    new_state=change.new_state,
-                    table=change.table,
-                )
-                if updated_rows == 0:
-                    warnings.append(
-                        f"State row not found for {change.statistic_id} at {change.local_time}."
-                    )
-
-        # 3. Prune old backups according to retention settings AFTER success.
-        max_count = int(
-            settings.get(CONF_BACKUP_RETENTION_COUNT, DEFAULT_BACKUP_RETENTION_COUNT)
-        )
-        max_days = int(
-            settings.get(CONF_BACKUP_RETENTION_DAYS, DEFAULT_BACKUP_RETENTION_DAYS)
-        )
-        await hass.async_add_executor_job(
-            lambda: prune_backups(backup_dir, max_count=max_count, max_age_days=max_days)
-        )
-        await hass.async_add_executor_job(_update_backup_state, hass, backup_dir)
-        async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
-
-        return {
-            "applied": True,
-            "dry_run": False,
-            "backup_id": backup_record.backup_id,
-            "summary": {
-                **meta,
-                "change_count": len(plan),
-                "total_adjustment": total_adjustment,
-                "update_state": update_state,
-            },
-            "changes": [c.to_dict() for c in plan],
-            "warnings": warnings,
-        }
+        return await _execute_fix_internal(hass, backup_dir, dict(call.data))
 
     async def handle_undo(call: ServiceCall) -> ServiceResponse:
-        backup_id: str = call.data[ATTR_BACKUP_ID]
-        dry_run: bool = bool(call.data.get(ATTR_DRY_RUN, True))
-        delete_after_undo: bool = bool(call.data.get(ATTR_DELETE_AFTER_UNDO, False))
-
-        try:
-            record = await hass.async_add_executor_job(load_backup, backup_dir, backup_id)
-        except FileNotFoundError as err:
-            raise ServiceValidationError(f"Backup '{backup_id}' not found.") from err
-        except ValueError as err:
-            raise ServiceValidationError(f"Invalid backup ID '{backup_id}'.") from err
-
-        warnings: list[str] = []
-        if record.is_reverted:
-            warnings.append(
-                f"Backup '{backup_id}' was already reverted at {record.reverted_at}."
-            )
-        newer = await hass.async_add_executor_job(
-            find_newer_overlapping_backups, backup_dir, record
+        return await _execute_undo_internal(
+            hass,
+            backup_dir,
+            backup_id=call.data[ATTR_BACKUP_ID],
+            dry_run=bool(call.data.get(ATTR_DRY_RUN, True)),
+            delete_after_undo=bool(call.data.get(ATTR_DELETE_AFTER_UNDO, False)),
         )
-        if newer:
-            warnings.append(
-                "Newer active backups modified the same statistics "
-                f"({', '.join(newer)}). Consider undoing newest backups first (LIFO)."
-            )
-
-        reverted = [
-            {
-                "statistic_id": e.statistic_id,
-                "table": e.table,
-                "start_ts": e.start_ts,
-                "local_time": _format_local(e.start_ts),
-                "revert_adjustment": round(-e.applied_adjustment, 6),
-                "restore_state": e.old_state if e.state_updated else None,
-            }
-            for e in record.entries
-        ]
-
-        if dry_run:
-            return {
-                "restored": False,
-                "dry_run": True,
-                "backup_id": backup_id,
-                "already_reverted": record.is_reverted,
-                "delete_after_undo": delete_after_undo,
-                "reverted_points": reverted,
-                "warnings": warnings,
-            }
-
-        for entry in record.entries:
-            if abs(entry.applied_adjustment) > 0:
-                apply_sum_adjustment(
-                    hass,
-                    statistic_id=entry.statistic_id,
-                    start_ts=entry.start_ts,
-                    adjustment=-entry.applied_adjustment,
-                    unit_of_measurement=entry.unit_of_measurement,
-                )
-            if entry.state_updated and entry.old_state is not None:
-                await async_update_statistic_state(
-                    hass,
-                    statistic_id=entry.statistic_id,
-                    start_ts=entry.start_ts,
-                    new_state=entry.old_state,
-                    table=entry.table,
-                )
-
-        deleted = False
-        reverted_at: str | None = None
-        if delete_after_undo:
-            deleted = await hass.async_add_executor_job(
-                delete_backup, backup_dir, backup_id
-            )
-        else:
-            updated_record = await hass.async_add_executor_job(
-                mark_backup_reverted, backup_dir, backup_id
-            )
-            reverted_at = updated_record.reverted_at
-
-        await hass.async_add_executor_job(_update_backup_state, hass, backup_dir)
-        async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
-        return {
-            "restored": True,
-            "dry_run": False,
-            "backup_id": backup_id,
-            "reverted_at": reverted_at,
-            "deleted": deleted,
-            "reverted_points": reverted,
-            "warnings": warnings,
-        }
 
     async def handle_list_backups(call: ServiceCall) -> ServiceResponse:
         records = await hass.async_add_executor_job(list_backups, backup_dir)

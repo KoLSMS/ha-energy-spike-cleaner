@@ -111,3 +111,20 @@ def test_detects_statistical_outlier() -> None:
     assert len(anomalies) == 1
     assert anomalies[0].anomaly_type == ANOMALY_OUTLIER
     assert anomalies[0].delta_sum == 25.0
+
+
+def test_outlier_respects_min_abs_delta_floor() -> None:
+    deltas = [0.01, 0.02, 0.01, 0.02] * 8 + [0.4] + [0.01] * 4
+    points = _hourly_series(deltas)
+    anomalies = detect_anomalies(
+        "sensor.plug_energy",
+        points,
+        DetectionConfig(
+            outlier_enabled=True,
+            outlier_factor=5.0,
+            outlier_min_samples=20,
+            outlier_min_abs_delta=1.0,
+        ),
+        unit_of_measurement="kWh",
+    )
+    assert anomalies == []

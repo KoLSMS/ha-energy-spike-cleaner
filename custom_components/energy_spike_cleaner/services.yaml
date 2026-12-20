@@ -72,6 +72,15 @@ scan:
           max: 100
           step: 0.5
           mode: box
+    outlier_min_abs_delta:
+      name: Minimum delta for outliers
+      description: Ignore statistical outliers smaller than this absolute hourly delta (native unit/h).
+      selector:
+        number:
+          min: 0
+          max: 1000000
+          step: 0.1
+          mode: box
     scale_for_gaps:
       name: Scale thresholds for unavailable gaps
       default: true

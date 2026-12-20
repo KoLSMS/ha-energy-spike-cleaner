@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- Added **breakdown attributes** on `Last scan anomalies`: `by_type`, `by_sensor`, and `top_anomalies` (up to 15 largest findings, compact under HA's recorder attribute limit).
+- Added readable **persistent notifications** in German/English when pressing the device buttons (Markdown table of findings, affected sensors, and tuning tips).
+- Added **`Repair anomalies (with backup)`** and **`Undo latest backup`** buttons directly on the device page alongside `Scan Energy Dashboard (preview)`.
+- Added **`outlier_min_abs_delta`** (default `1.0` native unit/h) to eliminate false-positive statistical outliers on tiny normal consumption jumps.
+
 ## 1.1.0
 
 - Added a **menu-based Options Flow** (`Detection rules`, `Repair strategy & state update`, `Backups & retention`, `Per-sensor threshold overrides`, `Excluded sensors`, `Save & close`) with **Back without saving** on every step.

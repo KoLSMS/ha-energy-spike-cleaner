@@ -10,7 +10,8 @@
           "detect_zero_drops": "Detect transient zero drops with recovery",
           "max_delta_per_hour": "Max allowed delta per hour (native unit, 0 = disabled)",
           "outlier_enabled": "Enable statistical outlier detection (median/IQR)",
-          "outlier_factor": "Outlier factor"
+          "outlier_factor": "Outlier factor",
+          "outlier_min_abs_delta": "Minimum delta for outliers (native unit/h)"
         }
       },
       "repair_and_backups": {
@@ -53,6 +54,7 @@
           "max_delta_per_hour": "Max allowed delta per hour (native unit, 0 = disabled)",
           "outlier_enabled": "Enable statistical outlier detection (median/IQR)",
           "outlier_factor": "Outlier factor",
+          "outlier_min_abs_delta": "Minimum delta for outliers (native unit/h)",
           "back": "Back without saving"
         }
       },
@@ -118,6 +120,12 @@
     "button": {
       "scan_preview": {
         "name": "Scan Energy Dashboard (preview)"
+      },
+      "apply_fix": {
+        "name": "Repair anomalies (with backup)"
+      },
+      "undo_latest": {
+        "name": "Undo latest backup"
       }
     },
     "sensor": {

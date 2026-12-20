@@ -203,10 +203,11 @@ def detect_anomalies(
                 )
                 continue
 
-        # 4. Statistical outlier (median/IQR)
+        # 4. Statistical outlier (median/IQR) with absolute minimum floor
         if outlier_bound is not None and delta_sum > eps:
             norm_delta = delta_sum / scale
-            if norm_delta > outlier_bound + eps:
+            effective_bound = max(outlier_bound, cfg.outlier_min_abs_delta)
+            if norm_delta > effective_bound + eps:
                 anomalies.append(
                     Anomaly(
                         statistic_id=statistic_id,
@@ -225,7 +226,7 @@ def detect_anomalies(
                         confidence="medium",
                         reason=(
                             f"Normalized delta {norm_delta:.4g}{unit_label}/h exceeded "
-                            f"robust bound {outlier_bound:.4g}{unit_label}/h "
+                            f"robust bound {effective_bound:.4g}{unit_label}/h "
                             f"(median {series_median:.4g}{unit_label}/h)"
                         ),
                     )

@@ -10,7 +10,8 @@
           "detect_zero_drops": "Kurzzeitige 0-Einbrüche mit Wiederanstieg erkennen",
           "max_delta_per_hour": "Max. Zuwachs pro Stunde (Nativeinheit, 0 = aus)",
           "outlier_enabled": "Statistische Ausreißer-Erkennung (Median/IQR)",
-          "outlier_factor": "Ausreißer-Faktor"
+          "outlier_factor": "Ausreißer-Faktor",
+          "outlier_min_abs_delta": "Mindest-Delta für Ausreißer (Nativeinheit/h)"
         }
       },
       "repair_and_backups": {
@@ -53,6 +54,7 @@
           "max_delta_per_hour": "Max. Zuwachs pro Stunde (Nativeinheit, 0 = aus)",
           "outlier_enabled": "Statistische Ausreißer-Erkennung (Median/IQR)",
           "outlier_factor": "Ausreißer-Faktor",
+          "outlier_min_abs_delta": "Mindest-Delta für Ausreißer (Nativeinheit/h)",
           "back": "Zurück ohne zu speichern"
         }
       },
@@ -118,6 +120,12 @@
     "button": {
       "scan_preview": {
         "name": "Energie-Dashboard scannen (Vorschau)"
+      },
+      "apply_fix": {
+        "name": "Anomalien reparieren (mit Backup)"
+      },
+      "undo_latest": {
+        "name": "Letztes Backup rückgängig machen"
       }
     },
     "sensor": {

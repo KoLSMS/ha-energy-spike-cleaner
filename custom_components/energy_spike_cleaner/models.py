@@ -31,6 +31,7 @@ class DetectionConfig:
     outlier_enabled: bool = True
     outlier_factor: float = 10.0
     outlier_min_samples: int = 24
+    outlier_min_abs_delta: float = 1.0
     scale_for_gaps: bool = True
     expected_step_seconds: float = 3600.0
     epsilon: float = 0.001

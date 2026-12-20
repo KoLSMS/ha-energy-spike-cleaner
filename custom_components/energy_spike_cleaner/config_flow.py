@@ -22,6 +22,7 @@ from .const import (
     CONF_MAX_DELTA_PER_HOUR,
     CONF_OUTLIER_ENABLED,
     CONF_OUTLIER_FACTOR,
+    CONF_OUTLIER_MIN_ABS_DELTA,
     CONF_OVERRIDE_MAX_DELTA,
     CONF_OVERRIDE_STATISTIC_ID,
     CONF_OVERRIDE_TARGET,
@@ -35,6 +36,7 @@ from .const import (
     DEFAULT_MAX_DELTA_PER_HOUR,
     DEFAULT_OUTLIER_ENABLED,
     DEFAULT_OUTLIER_FACTOR,
+    DEFAULT_OUTLIER_MIN_ABS_DELTA,
     DEFAULT_STRATEGY,
     DEFAULT_UPDATE_STATE,
     DOMAIN,
@@ -91,6 +93,19 @@ def _detection_schema(
                 min=1.5,
                 max=100.0,
                 step=0.5,
+                mode=selector.NumberSelectorMode.BOX,
+            )
+        ),
+        vol.Optional(
+            CONF_OUTLIER_MIN_ABS_DELTA,
+            default=defaults.get(
+                CONF_OUTLIER_MIN_ABS_DELTA, DEFAULT_OUTLIER_MIN_ABS_DELTA
+            ),
+        ): selector.NumberSelector(
+            selector.NumberSelectorConfig(
+                min=0.0,
+                max=1_000_000.0,
+                step=0.1,
                 mode=selector.NumberSelectorMode.BOX,
             )
         ),

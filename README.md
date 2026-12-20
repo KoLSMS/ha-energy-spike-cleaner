@@ -37,7 +37,7 @@ Home Assistant's built-in *Developer Tools → Statistics* UI only lets you edit
   - Negative cumulative jumps (`negative_jump`)
   - Transient zero drops with recovery (`zero_drop`)
   - Fixed hourly threshold in the sensor's native unit (`threshold_exceeded`, `0` = disabled)
-  - Robust statistical outlier detection using median & IQR on active positive deltas (`outlier`)
+  - Robust statistical outlier detection using median & IQR on active positive deltas (`outlier`) with a configurable absolute minimum floor (`outlier_min_abs_delta`, default `1.0` native unit/h) to prevent false alarms on tiny standby jumps
   - Automatic gap scaling so normal consumption after an `unavailable` outage is not flagged as a spike
 - **Three repair strategies:**
   - `remove_spike` — removes the phantom delta (sets interval delta to `0`)
@@ -51,13 +51,13 @@ Home Assistant's built-in *Developer Tools → Statistics* UI only lets you edit
 <table>
   <tr>
     <td align="center"><strong>1. Configure menu</strong></td>
-    <td align="center"><strong>2. Scan preview (dry-run)</strong></td>
+    <td align="center"><strong>2. Sidebar preview list</strong></td>
     <td align="center"><strong>3. Device &amp; controls</strong></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/options-menu-v11.png" alt="Configure menu" width="260" /></td>
-    <td><img src="docs/screenshots/scan-preview-v11.png" alt="Scan preview" width="260" /></td>
-    <td><img src="docs/screenshots/device-diagnostics-v11.png" alt="Device and controls" width="260" /></td>
+    <td><img src="docs/screenshots/options-menu-v15.png" alt="Configure menu" width="260" /></td>
+    <td><img src="docs/screenshots/scan-notification-v15.png" alt="Sidebar scan preview notification" width="260" /></td>
+    <td><img src="docs/screenshots/device-controls-v15.png" alt="Device controls and diagnostics" width="260" /></td>
   </tr>
 </table>
 
@@ -87,8 +87,8 @@ Configure default rules through a **two-step setup wizard** with **Back** naviga
 
 | Service | Response | Purpose |
 |---|---|---|
-| `energy_spike_cleaner.scan` | Only | Scan selected sensors (or all Energy Dashboard sensors) and return `anomalies` + `preview_plan`. |
-| `energy_spike_cleaner.fix` | Optional | Preview (`dry_run: true`, default) or apply adjustments with an automatic atomic backup. Supports selective `targets` from `scan`. |
+| `energy_spike_cleaner.scan` | Only | Scan selected sensors (or all Energy Dashboard sensors) and return `anomalies` + `preview_plan`. Supports optional `anomaly_types` filter. |
+| `energy_spike_cleaner.fix` | Optional | Preview (`dry_run: true`, default) or apply adjustments with an automatic atomic backup. Supports selective `targets` and `anomaly_types`. |
 | `energy_spike_cleaner.undo` | Optional | Preview (`dry_run: true`, default) or revert a previous repair by `backup_id` (warns if newer overlapping backups exist). |
 | `energy_spike_cleaner.list_backups` | Only | List stored atomic JSON backups sorted newest first. |
 
@@ -122,25 +122,27 @@ data:
 ```
 
 > [!CAUTION]
-> Repairing statistics modifies Home Assistant's recorder database. Always inspect the `scan` / `dry_run: true` output before calling `fix` with `dry_run: false`, and create a Home Assistant backup before large batch cleanups.
+> Repairing statistics modifies Home Assistant's recorder database. Always inspect the scan preview (notification, attributes, or `dry_run: true` response) before calling `fix` with `dry_run: false` or pressing **Repair all anomalies (with backup)**, and create a Home Assistant backup before large batch cleanups.
 
-## Diagnostic Entities
+## Controls & diagnostic entities
 
 | Entity | Purpose |
 |---|---|
-| `button.energy_spike_cleaner_scan_energy_dashboard_preview` | Runs a read-only preview scan across all configured Energy Dashboard statistics and creates a summary notification. |
-| `select.energy_spike_cleaner_selected_anomaly` | Dropdown on the device page to pick a single detected anomaly from the last scan. |
-| `button.energy_spike_cleaner_repair_selected_anomaly` | Repairs only the anomaly currently selected in the dropdown (with automatic atomic backup). |
-| `button.energy_spike_cleaner_repair_negative_jumps_only` | Repairs strictly negative jumps (`negative_jump`) without touching positive outliers or thresholds. |
-| `button.energy_spike_cleaner_repair_anomalies_with_backup` | Creates an atomic JSON backup and applies configured repairs to Energy Dashboard statistics. |
-| `button.energy_spike_cleaner_undo_latest_backup` | Reverts the last applied repair (using the newest active backup) and shows a result notification. |
-| `sensor.energy_spike_cleaner_last_scan_anomalies` | Total anomalies found in the last scan (`by_type`, `by_sensor`, and `top_anomalies` in attributes). |
-| `sensor.energy_spike_cleaner_negative_jumps` | Separate count of detected negative jumps from the last scan (restored across restarts). |
-| `sensor.energy_spike_cleaner_positive_outliers_limits` | Separate count of detected positive outliers / threshold breaches (restored across restarts). |
+| `button.energy_spike_cleaner_scan_energy_dashboard_preview` | Runs a read-only preview scan across all configured Energy Dashboard statistics and creates a compact notification. |
+| `select.energy_spike_cleaner_selected_anomaly_positive` | Dropdown to pick a single positive / non-negative anomaly (`outlier`, `threshold_exceeded`, `zero_drop`). |
+| `button.energy_spike_cleaner_repair_selected_anomaly` | Repairs only the anomaly currently selected in the positive dropdown (with automatic atomic backup). |
+| `select.energy_spike_cleaner_selected_negative_jump` | Dropdown to pick a single negative jump (`negative_jump`). |
+| `button.energy_spike_cleaner_repair_selected_negative_jump` | Repairs only the negative jump currently selected in the negative dropdown (with automatic atomic backup). |
+| `button.energy_spike_cleaner_repair_negative_jumps_only` | Repairs strictly all negative jumps (`negative_jump`) without touching positive outliers or thresholds. |
+| `button.energy_spike_cleaner_repair_all_anomalies_with_backup` | Creates an atomic JSON backup and applies configured repairs to all detected Energy Dashboard anomalies. |
+| `button.energy_spike_cleaner_undo_last_repair` | Reverts the last applied repair (using the newest active backup) and shows a result notification. |
+| `sensor.energy_spike_cleaner_anomalies_negative_last_scan` | Separate count of detected negative jumps from the last scan (restored across restarts). |
+| `sensor.energy_spike_cleaner_anomalies_positive_limits` | Separate count of detected positive outliers / threshold breaches (restored across restarts). |
+| `sensor.energy_spike_cleaner_anomalies_total_last_scan` | Total anomalies found in the last scan (`by_type`, `by_sensor`, and `top_anomalies` in attributes; restored across restarts). |
 | `sensor.energy_spike_cleaner_stored_backups` | Number of stored atomic JSON backups (latest 20 summaries incl. `backup_id` & `reverted_at` in attributes). |
 
 > [!TIP]
-> After pressing **Scan Energy Dashboard (preview)**, check **Notifications** in Home Assistant's sidebar for a compact breakdown by type, sensor, and the largest findings — or inspect the attributes of `sensor.energy_spike_cleaner_last_scan_anomalies`.
+> After pressing **Scan Energy Dashboard (preview)**, check **Notifications** in Home Assistant's sidebar for a compact breakdown by type, sensor, and the largest findings — or inspect the attributes of **Anomalies total (last scan)**.
 
 ## Support
 

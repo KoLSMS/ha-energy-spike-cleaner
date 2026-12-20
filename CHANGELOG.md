@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.2
+
+- Updated `README.md` to match all v1.5.x controls, dropdowns, diagnostic sensors, `outlier_min_abs_delta`, `anomaly_types` filter, and bulk-repair caution note.
+- Refreshed all three light-mode English README screenshots to match the current v1.5.2 UI.
+
 ## 1.5.1
 
 - Refined diagnostic sensor labels so they read clearly and sort naturally in Home Assistant's alphabetical device card, placing **`Stored backups`** / **`Gespeicherte Backups`** at the bottom.

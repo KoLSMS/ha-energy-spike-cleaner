@@ -44,7 +44,22 @@ Home Assistant's built-in *Developer Tools → Statistics* UI only lets you edit
   - `interpolate` — replaces the bad delta with the average of neighboring valid deltas
   - `accept_reset` — handles a genuine meter reset cleanly without leaving a huge jump in `sum`
 - **DST & timezone safe:** All database comparisons run on UTC epoch `start_ts` while responses include localized ISO timestamps.
-- **English & German UI:** Full translations in `en.json` and `de.json`.
+- **English & German UI:** Automatically uses German when Home Assistant is set to German, and English for all other languages.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center"><strong>1. Configure options</strong></td>
+    <td align="center"><strong>2. Scan preview (dry-run)</strong></td>
+    <td align="center"><strong>3. Device diagnostics</strong></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/configure.png" alt="Configure options" width="260" /></td>
+    <td><img src="docs/screenshots/scan-preview.png" alt="Scan preview" width="260" /></td>
+    <td><img src="docs/screenshots/device-diagnostics.png" alt="Device diagnostics" width="260" /></td>
+  </tr>
+</table>
 
 ## Installation
 

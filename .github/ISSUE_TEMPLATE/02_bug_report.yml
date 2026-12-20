@@ -1,0 +1,43 @@
+name: Bug report
+description: Report a problem or unexpected behavior in Energy Spike & Anomaly Cleaner
+labels: ["bug"]
+assignees: ["KoLSMS"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Briefly describe the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: input
+    id: integration_version
+    attributes:
+      label: Integration version (optional)
+      placeholder: e.g. 1.1.0
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant version (optional)
+      placeholder: e.g. 2026.12.0
+  - type: dropdown
+    id: action
+    attributes:
+      label: Affected action / area (optional)
+      options:
+        - Scan (preview)
+        - Fix (dry_run / apply)
+        - Undo / backup restore
+        - Config / Options Flow UI
+        - Sensor / button entity
+  - type: input
+    id: statistic_unit
+    attributes:
+      label: Statistic unit (optional)
+      placeholder: e.g. kWh, Wh, m³
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, service response, or screenshots (optional)
+      description: Relevant Home Assistant log entries, scan/fix output, or screenshots, if available.
+      render: text

@@ -50,14 +50,14 @@ Home Assistant's built-in *Developer Tools → Statistics* UI only lets you edit
 
 <table>
   <tr>
-    <td align="center"><strong>1. Configure options</strong></td>
+    <td align="center"><strong>1. Configure menu</strong></td>
     <td align="center"><strong>2. Scan preview (dry-run)</strong></td>
-    <td align="center"><strong>3. Device diagnostics</strong></td>
+    <td align="center"><strong>3. Device &amp; controls</strong></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/configure-light.png" alt="Configure options" width="260" /></td>
-    <td><img src="docs/screenshots/scan-preview-light.png" alt="Scan preview" width="260" /></td>
-    <td><img src="docs/screenshots/device-diagnostics-light.png" alt="Device diagnostics" width="260" /></td>
+    <td><img src="docs/screenshots/options-menu-v11.png" alt="Configure menu" width="260" /></td>
+    <td><img src="docs/screenshots/scan-preview-v11.png" alt="Scan preview" width="260" /></td>
+    <td><img src="docs/screenshots/device-diagnostics-v11.png" alt="Device and controls" width="260" /></td>
   </tr>
 </table>
 

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="custom_components/energy_spike_cleaner/brand/icon.png" alt="Energy Spike &amp; Anomaly Cleaner" width="128" />
+</p>
+
 <h1 align="center">Energy Spike &amp; Anomaly Cleaner for Home Assistant</h1>
 
 <p align="center">

@@ -12,7 +12,6 @@ from homeassistant.components.recorder.db_schema import (
     StatisticsMeta,
     StatisticsShortTerm,
 )
-from homeassistant.components.recorder.statistics import async_adjust_statistics
 from homeassistant.components.recorder.util import session_scope
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -145,11 +144,10 @@ def apply_sum_adjustment(
     and updates both `statistics` and `statistics_short_term` DB-agnostically.
     """
     start_dt = datetime.fromtimestamp(start_ts, tz=timezone.utc)
-    async_adjust_statistics(
-        hass,
+    get_instance(hass).async_adjust_statistics(
         statistic_id=statistic_id,
         start_time=start_dt,
-        adjustment=adjustment,
+        sum_adjustment=adjustment,
         adjustment_unit=unit_of_measurement,
     )
 

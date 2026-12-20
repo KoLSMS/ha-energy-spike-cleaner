@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.3
+
+- Renamed the negative-jump dropdown and its repair button so the dropdown always sorts directly **above** its button in Home Assistant's alphabetical Controls card (and nothing gets truncated).
+
 ## 1.5.2
 
 - Updated `README.md` to match all v1.5.x controls, dropdowns, diagnostic sensors, `outlier_min_abs_delta`, `anomaly_types` filter, and bulk-repair caution note.

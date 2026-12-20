@@ -164,7 +164,7 @@
         "name": "Repair selected anomaly"
       },
       "repair_selected_negative_jump": {
-        "name": "Repair selected negative jump"
+        "name": "Negative jump: repair"
       },
       "repair_negative_jumps": {
         "name": "Repair negative jumps only"
@@ -181,7 +181,7 @@
         "name": "Selected anomaly (positive)"
       },
       "selected_negative_jump": {
-        "name": "Selected negative jump"
+        "name": "Negative jump (selected)"
       }
     },
     "sensor": {

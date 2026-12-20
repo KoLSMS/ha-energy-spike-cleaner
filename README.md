@@ -55,9 +55,9 @@ Home Assistant's built-in *Developer Tools → Statistics* UI only lets you edit
     <td align="center"><strong>3. Device diagnostics</strong></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/configure.png" alt="Configure options" width="260" /></td>
-    <td><img src="docs/screenshots/scan-preview.png" alt="Scan preview" width="260" /></td>
-    <td><img src="docs/screenshots/device-diagnostics.png" alt="Device diagnostics" width="260" /></td>
+    <td><img src="docs/screenshots/configure-light.png" alt="Configure options" width="260" /></td>
+    <td><img src="docs/screenshots/scan-preview-light.png" alt="Scan preview" width="260" /></td>
+    <td><img src="docs/screenshots/device-diagnostics-light.png" alt="Device diagnostics" width="260" /></td>
   </tr>
 </table>
 

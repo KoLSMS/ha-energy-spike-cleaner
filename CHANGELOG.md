@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1
+
+- Refined diagnostic sensor labels so they read clearly and sort naturally in Home Assistant's alphabetical device card, placing **`Stored backups`** / **`Gespeicherte Backups`** at the bottom.
+
 ## 1.5.0
 
 - Split the device-page dropdown into two dedicated lists: **`Selected anomaly (positive)`** (outliers, thresholds, zero drops) and **`Selected negative jump`** (strictly `negative_jump`), each paired with its own single-item repair button.

@@ -186,13 +186,13 @@
     },
     "sensor": {
       "last_scan_anomalies": {
-        "name": "Last scan anomalies"
+        "name": "Anomalies total (last scan)"
       },
       "negative_jumps": {
-        "name": "Negative jumps"
+        "name": "Anomalies negative (last scan)"
       },
       "positive_anomalies": {
-        "name": "Positive outliers / limits"
+        "name": "Anomalies positive / limits"
       },
       "backup_count": {
         "name": "Stored backups"

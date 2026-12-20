@@ -1,0 +1,7 @@
+{
+  "name": "Energy Spike & Anomaly Cleaner",
+  "homeassistant": "2025.1.0",
+  "render_readme": true,
+  "zip_release": true,
+  "filename": "energy_spike_cleaner.zip"
+}

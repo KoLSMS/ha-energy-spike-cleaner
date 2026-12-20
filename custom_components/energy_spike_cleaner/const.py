@@ -1,0 +1,90 @@
+"""Constants for the Energy Spike & Anomaly Cleaner integration."""
+
+from __future__ import annotations
+
+from typing import Final
+
+DOMAIN: Final = "energy_spike_cleaner"
+NAME: Final = "Energy Spike & Anomaly Cleaner"
+
+STORAGE_SUBDIR: Final = "energy_spike_cleaner/backups"
+BACKUP_SCHEMA_VERSION: Final = 1
+
+# Table names in Home Assistant recorder database
+TABLE_STATISTICS: Final = "statistics"
+TABLE_SHORT_TERM: Final = "statistics_short_term"
+
+# Detection strategies / anomaly types
+ANOMALY_NEGATIVE_JUMP: Final = "negative_jump"
+ANOMALY_ZERO_DROP: Final = "zero_drop"
+ANOMALY_THRESHOLD: Final = "threshold_exceeded"
+ANOMALY_OUTLIER: Final = "outlier"
+
+# Repair strategies
+STRATEGY_REMOVE_SPIKE: Final = "remove_spike"
+STRATEGY_INTERPOLATE: Final = "interpolate"
+STRATEGY_ACCEPT_RESET: Final = "accept_reset"
+
+REPAIR_STRATEGIES: Final[tuple[str, ...]] = (
+    STRATEGY_REMOVE_SPIKE,
+    STRATEGY_INTERPOLATE,
+    STRATEGY_ACCEPT_RESET,
+)
+
+# Config / options keys
+CONF_LOOKBACK_DAYS: Final = "lookback_days"
+CONF_DETECT_NEGATIVE_JUMPS: Final = "detect_negative_jumps"
+CONF_DETECT_ZERO_DROPS: Final = "detect_zero_drops"
+CONF_MAX_DELTA_PER_HOUR: Final = "max_delta_per_hour"
+CONF_OUTLIER_ENABLED: Final = "outlier_enabled"
+CONF_OUTLIER_FACTOR: Final = "outlier_factor"
+CONF_OUTLIER_MIN_SAMPLES: Final = "outlier_min_samples"
+CONF_DEFAULT_STRATEGY: Final = "default_strategy"
+CONF_UPDATE_STATE: Final = "update_state"
+CONF_BACKUP_RETENTION_COUNT: Final = "backup_retention_count"
+CONF_BACKUP_RETENTION_DAYS: Final = "backup_retention_days"
+CONF_EXCLUDED_STATISTICS: Final = "excluded_statistics"
+CONF_EPSILON: Final = "epsilon"
+
+# Defaults
+DEFAULT_LOOKBACK_DAYS: Final = 90
+DEFAULT_DETECT_NEGATIVE_JUMPS: Final = True
+DEFAULT_DETECT_ZERO_DROPS: Final = True
+DEFAULT_MAX_DELTA_PER_HOUR: Final = 0.0  # 0 = disabled by default (unit-agnostic!)
+DEFAULT_OUTLIER_ENABLED: Final = True
+DEFAULT_OUTLIER_FACTOR: Final = 10.0
+DEFAULT_OUTLIER_MIN_SAMPLES: Final = 24
+DEFAULT_STRATEGY: Final = STRATEGY_REMOVE_SPIKE
+DEFAULT_UPDATE_STATE: Final = False
+DEFAULT_BACKUP_RETENTION_COUNT: Final = 20
+DEFAULT_BACKUP_RETENTION_DAYS: Final = 90
+DEFAULT_EPSILON: Final = 0.001
+
+# Service names
+SERVICE_SCAN: Final = "scan"
+SERVICE_FIX: Final = "fix"
+SERVICE_UNDO: Final = "undo"
+SERVICE_LIST_BACKUPS: Final = "list_backups"
+
+# Service fields
+ATTR_STATISTIC_IDS: Final = "statistic_ids"
+ATTR_START_TIME: Final = "start_time"
+ATTR_END_TIME: Final = "end_time"
+ATTR_TABLE: Final = "table"
+ATTR_STRATEGY: Final = "strategy"
+ATTR_DRY_RUN: Final = "dry_run"
+ATTR_UPDATE_STATE: Final = "update_state"
+ATTR_TARGETS: Final = "targets"
+ATTR_BACKUP_ID: Final = "backup_id"
+ATTR_MAX_DELTA_PER_HOUR: Final = "max_delta_per_hour"
+ATTR_OUTLIER_ENABLED: Final = "outlier_enabled"
+ATTR_OUTLIER_FACTOR: Final = "outlier_factor"
+ATTR_DETECT_NEGATIVE_JUMPS: Final = "detect_negative_jumps"
+ATTR_DETECT_ZERO_DROPS: Final = "detect_zero_drops"
+ATTR_SCALE_FOR_GAPS: Final = "scale_for_gaps"
+ATTR_MIN_GAP_HOURS: Final = "min_gap_hours"
+ATTR_EPSILON: Final = "epsilon"
+
+# Signals / runtime data keys
+DATA_LAST_SCAN: Final = "last_scan"
+DATA_BACKUP_COUNT: Final = "backup_count"

@@ -1,0 +1,96 @@
+"""Lightweight diagnostic sensors for Energy Spike & Anomaly Cleaner."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from homeassistant.components.sensor import SensorEntity
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+from .const import DATA_BACKUP_COUNT, DATA_LAST_SCAN, DOMAIN, NAME
+from .services import SIGNAL_STATE_UPDATED
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up diagnostic sensors for the integration."""
+    async_add_entities(
+        [
+            LastScanAnomaliesSensor(entry),
+            BackupCountSensor(entry),
+        ]
+    )
+
+
+class _BaseCleanerSensor(SensorEntity):
+    """Common base for Energy Spike & Anomaly Cleaner diagnostic sensors."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        self._entry = entry
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=NAME,
+            manufacturer="KoLSMS",
+            entry_type=DeviceEntryType.SERVICE,
+        )
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, SIGNAL_STATE_UPDATED, self._handle_update
+            )
+        )
+
+    @callback
+    def _handle_update(self) -> None:
+        self.async_write_ha_state()
+
+
+class LastScanAnomaliesSensor(_BaseCleanerSensor):
+    """Reports the number of anomalies found during the last scan service call."""
+
+    _attr_translation_key = "last_scan_anomalies"
+    _attr_icon = "mdi:chart-bell-curve-cumulative"
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry)
+        self._attr_unique_id = f"{entry.entry_id}_last_scan_anomalies"
+
+    @property
+    def native_value(self) -> int | None:
+        data = self.hass.data.get(DOMAIN, {}).get(DATA_LAST_SCAN)
+        if not isinstance(data, dict):
+            return None
+        return int(data.get("anomaly_count", 0))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        data = self.hass.data.get(DOMAIN, {}).get(DATA_LAST_SCAN)
+        return dict(data) if isinstance(data, dict) else {}
+
+
+class BackupCountSensor(_BaseCleanerSensor):
+    """Reports the number of stored atomic JSON backups."""
+
+    _attr_translation_key = "backup_count"
+    _attr_icon = "mdi:backup-restore"
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry)
+        self._attr_unique_id = f"{entry.entry_id}_backup_count"
+
+    @property
+    def native_value(self) -> int:
+        return int(self.hass.data.get(DOMAIN, {}).get(DATA_BACKUP_COUNT, 0))

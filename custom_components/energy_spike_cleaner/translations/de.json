@@ -1,0 +1,66 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Energy Spike & Anomaly Cleaner",
+        "description": "Standard-Erkennungsregeln, Reparatur-Strategie und Backup-Aufbewahrung konfigurieren. Alle Schreibaktionen starten standardmäßig im Vorschau-Modus (dry_run).",
+        "data": {
+          "lookback_days": "Standard-Rückblick (Tage, 0 = gesamte Historie)",
+          "default_strategy": "Standard-Reparaturstrategie",
+          "detect_negative_jumps": "Negative Sprünge in sum erkennen",
+          "detect_zero_drops": "Kurzzeitige 0-Einbrüche mit Wiederanstieg erkennen",
+          "max_delta_per_hour": "Max. Zuwachs pro Stunde (Nativeinheit, 0 = aus)",
+          "outlier_enabled": "Statistische Ausreißer-Erkennung (Median/IQR)",
+          "outlier_factor": "Ausreißer-Faktor",
+          "update_state": "Zusätzlich auch state-Spalte aktualisieren",
+          "backup_retention_count": "Maximale Anzahl gespeicherter Backups",
+          "backup_retention_days": "Maximales Alter von Backups (Tage)",
+          "excluded_statistics": "Ausgeschlossene Sensoren (beim Energie-Dashboard-Scan)"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Energy Spike & Anomaly Cleaner ist bereits eingerichtet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Energy Spike & Anomaly Cleaner konfigurieren",
+        "description": "Standard-Erkennungsregeln, Reparatur-Strategie und Backup-Aufbewahrung anpassen.",
+        "data": {
+          "lookback_days": "Standard-Rückblick (Tage, 0 = gesamte Historie)",
+          "default_strategy": "Standard-Reparaturstrategie",
+          "detect_negative_jumps": "Negative Sprünge in sum erkennen",
+          "detect_zero_drops": "Kurzzeitige 0-Einbrüche mit Wiederanstieg erkennen",
+          "max_delta_per_hour": "Max. Zuwachs pro Stunde (Nativeinheit, 0 = aus)",
+          "outlier_enabled": "Statistische Ausreißer-Erkennung (Median/IQR)",
+          "outlier_factor": "Ausreißer-Faktor",
+          "update_state": "Zusätzlich auch state-Spalte aktualisieren",
+          "backup_retention_count": "Maximale Anzahl gespeicherter Backups",
+          "backup_retention_days": "Maximales Alter von Backups (Tage)",
+          "excluded_statistics": "Ausgeschlossene Sensoren (beim Energie-Dashboard-Scan)"
+        }
+      }
+    }
+  },
+  "selector": {
+    "repair_strategy": {
+      "options": {
+        "remove_spike": "Spike entfernen (Delta auf 0 setzen)",
+        "interpolate": "Aus Nachbar-Deltas interpolieren",
+        "accept_reset": "Echten Zähler-Reset akzeptieren"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "last_scan_anomalies": {
+        "name": "Anomalien letzter Scan"
+      },
+      "backup_count": {
+        "name": "Gespeicherte Backups"
+      }
+    }
+  }
+}

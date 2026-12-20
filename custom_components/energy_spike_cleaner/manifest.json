@@ -1,0 +1,15 @@
+{
+  "domain": "energy_spike_cleaner",
+  "name": "Energy Spike & Anomaly Cleaner",
+  "after_dependencies": ["energy"],
+  "categories": ["energy"],
+  "codeowners": ["@KoLSMS"],
+  "config_flow": true,
+  "dependencies": ["recorder"],
+  "documentation": "https://github.com/KoLSMS/ha-energy-spike-cleaner",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/KoLSMS/ha-energy-spike-cleaner/issues",
+  "requirements": [],
+  "version": "1.0.0"
+}

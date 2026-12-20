@@ -1,0 +1,66 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Energy Spike & Anomaly Cleaner",
+        "description": "Configure default detection rules, repair strategy, and atomic backup retention. All database writes default to dry-run preview.",
+        "data": {
+          "lookback_days": "Default lookback window (days, 0 = full history)",
+          "default_strategy": "Default repair strategy",
+          "detect_negative_jumps": "Detect negative jumps in cumulative sum",
+          "detect_zero_drops": "Detect transient zero drops with recovery",
+          "max_delta_per_hour": "Max allowed delta per hour (native unit, 0 = disabled)",
+          "outlier_enabled": "Enable statistical outlier detection (median/IQR)",
+          "outlier_factor": "Outlier factor",
+          "update_state": "Also update state column (in addition to sum)",
+          "backup_retention_count": "Maximum number of backups to keep",
+          "backup_retention_days": "Maximum backup age (days)",
+          "excluded_statistics": "Excluded sensors (when scanning Energy Dashboard)"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Energy Spike & Anomaly Cleaner is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Configure Energy Spike & Anomaly Cleaner",
+        "description": "Update default detection rules, repair strategy, and backup retention.",
+        "data": {
+          "lookback_days": "Default lookback window (days, 0 = full history)",
+          "default_strategy": "Default repair strategy",
+          "detect_negative_jumps": "Detect negative jumps in cumulative sum",
+          "detect_zero_drops": "Detect transient zero drops with recovery",
+          "max_delta_per_hour": "Max allowed delta per hour (native unit, 0 = disabled)",
+          "outlier_enabled": "Enable statistical outlier detection (median/IQR)",
+          "outlier_factor": "Outlier factor",
+          "update_state": "Also update state column (in addition to sum)",
+          "backup_retention_count": "Maximum number of backups to keep",
+          "backup_retention_days": "Maximum backup age (days)",
+          "excluded_statistics": "Excluded sensors (when scanning Energy Dashboard)"
+        }
+      }
+    }
+  },
+  "selector": {
+    "repair_strategy": {
+      "options": {
+        "remove_spike": "Remove spike (set delta to 0)",
+        "interpolate": "Interpolate from neighboring deltas",
+        "accept_reset": "Accept genuine meter reset"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "last_scan_anomalies": {
+        "name": "Last scan anomalies"
+      },
+      "backup_count": {
+        "name": "Stored backups"
+      }
+    }
+  }
+}

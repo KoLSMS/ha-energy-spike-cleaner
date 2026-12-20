@@ -1,0 +1,205 @@
+scan:
+  name: Scan statistics for anomalies
+  description: Scan cumulative Long-Term Statistics (has_sum) for spikes, negative jumps, zero drops, and statistical outliers without modifying the database.
+  fields:
+    statistic_ids:
+      name: Statistic IDs
+      description: Optional list of statistic_ids to scan. Leave empty to scan all statistics configured in the Energy Dashboard.
+      example:
+        - sensor.grid_energy
+      selector:
+        object:
+    start_time:
+      name: Start time
+      description: Optional UTC/local start datetime. Defaults to the configured lookback window.
+      selector:
+        datetime:
+    end_time:
+      name: End time
+      description: Optional UTC/local end datetime.
+      selector:
+        datetime:
+    table:
+      name: Recorder table
+      description: Target statistics table to scan.
+      default: statistics
+      selector:
+        select:
+          options:
+            - label: Hourly long-term statistics (statistics)
+              value: statistics
+            - label: 5-minute short-term statistics (statistics_short_term)
+              value: statistics_short_term
+    strategy:
+      name: Preview repair strategy
+      description: Strategy used to calculate suggested adjustments in the preview plan.
+      selector:
+        select:
+          options:
+            - label: Remove spike (set delta to 0)
+              value: remove_spike
+            - label: Interpolate from neighboring deltas
+              value: interpolate
+            - label: Accept genuine meter reset
+              value: accept_reset
+    detect_negative_jumps:
+      name: Detect negative jumps
+      selector:
+        boolean:
+    detect_zero_drops:
+      name: Detect transient zero drops
+      selector:
+        boolean:
+    max_delta_per_hour:
+      name: Max delta per hour (0 = disabled)
+      description: Fixed upper bound in the sensor's native unit per hour.
+      selector:
+        number:
+          min: 0
+          max: 1000000
+          step: 0.1
+          mode: box
+    outlier_enabled:
+      name: Enable statistical outlier detection
+      selector:
+        boolean:
+    outlier_factor:
+      name: Outlier factor
+      description: Multiplier on median/IQR for statistical outlier detection.
+      selector:
+        number:
+          min: 1.5
+          max: 100
+          step: 0.5
+          mode: box
+    scale_for_gaps:
+      name: Scale thresholds for unavailable gaps
+      default: true
+      selector:
+        boolean:
+    epsilon:
+      name: Epsilon tolerance
+      description: Ignore tiny floating-point jitter below this value.
+      selector:
+        number:
+          min: 0
+          max: 10
+          step: 0.001
+          mode: box
+
+fix:
+  name: Repair detected anomalies
+  description: Preview (default dry_run=true) or apply cumulative sum adjustments with an automatic atomic JSON backup before every write.
+  fields:
+    statistic_ids:
+      name: Statistic IDs
+      description: Optional list of statistic_ids. Leave empty for Energy Dashboard statistics.
+      selector:
+        object:
+    start_time:
+      name: Start time
+      selector:
+        datetime:
+    end_time:
+      name: End time
+      selector:
+        datetime:
+    table:
+      name: Recorder table
+      default: statistics
+      selector:
+        select:
+          options:
+            - label: Hourly long-term statistics (statistics)
+              value: statistics
+            - label: 5-minute short-term statistics (statistics_short_term)
+              value: statistics_short_term
+    strategy:
+      name: Repair strategy
+      selector:
+        select:
+          options:
+            - label: Remove spike (set delta to 0)
+              value: remove_spike
+            - label: Interpolate from neighboring deltas
+              value: interpolate
+            - label: Accept genuine meter reset
+              value: accept_reset
+    targets:
+      name: Explicit targets
+      description: Optional list of {statistic_id, start_ts} objects from scan to apply selectively.
+      selector:
+        object:
+    update_state:
+      name: Also update state column
+      description: When enabled, updates the stored state value in addition to propagating sum via Home Assistant's recorder API.
+      selector:
+        boolean:
+    dry_run:
+      name: Dry run (preview only)
+      description: When enabled, nothing is written to the database.
+      default: true
+      selector:
+        boolean:
+    detect_negative_jumps:
+      name: Detect negative jumps
+      selector:
+        boolean:
+    detect_zero_drops:
+      name: Detect transient zero drops
+      selector:
+        boolean:
+    max_delta_per_hour:
+      name: Max delta per hour (0 = disabled)
+      selector:
+        number:
+          min: 0
+          max: 1000000
+          step: 0.1
+          mode: box
+    outlier_enabled:
+      name: Enable statistical outlier detection
+      selector:
+        boolean:
+    outlier_factor:
+      name: Outlier factor
+      selector:
+        number:
+          min: 1.5
+          max: 100
+          step: 0.5
+          mode: box
+    scale_for_gaps:
+      name: Scale thresholds for unavailable gaps
+      default: true
+      selector:
+        boolean:
+    epsilon:
+      name: Epsilon tolerance
+      selector:
+        number:
+          min: 0
+          max: 10
+          step: 0.001
+          mode: box
+
+undo:
+  name: Undo a previous repair
+  description: Preview or revert all cumulative sum (and optional state) changes recorded in an atomic JSON backup.
+  fields:
+    backup_id:
+      name: Backup ID
+      description: Identifier returned by fix or list_backups.
+      required: true
+      example: "20261220_080000_a1b2c3"
+      selector:
+        text:
+    dry_run:
+      name: Dry run (preview only)
+      default: true
+      selector:
+        boolean:
+
+list_backups:
+  name: List backups
+  description: Return available atomic JSON backup snapshots sorted newest first.

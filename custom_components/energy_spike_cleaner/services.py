@@ -1,0 +1,581 @@
+"""Admin services for scanning, fixing, and undoing LTS anomalies."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import logging
+from pathlib import Path
+from typing import Any
+
+import voluptuous as vol
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.util import dt as dt_util
+
+from .backup import (
+    create_backup,
+    find_newer_overlapping_backups,
+    list_backups,
+    load_backup,
+    prune_backups,
+)
+from .const import (
+    ATTR_BACKUP_ID,
+    ATTR_DETECT_NEGATIVE_JUMPS,
+    ATTR_DETECT_ZERO_DROPS,
+    ATTR_DRY_RUN,
+    ATTR_END_TIME,
+    ATTR_EPSILON,
+    ATTR_MAX_DELTA_PER_HOUR,
+    ATTR_OUTLIER_ENABLED,
+    ATTR_OUTLIER_FACTOR,
+    ATTR_SCALE_FOR_GAPS,
+    ATTR_START_TIME,
+    ATTR_STATISTIC_IDS,
+    ATTR_STRATEGY,
+    ATTR_TABLE,
+    ATTR_TARGETS,
+    ATTR_UPDATE_STATE,
+    CONF_BACKUP_RETENTION_COUNT,
+    CONF_BACKUP_RETENTION_DAYS,
+    CONF_DEFAULT_STRATEGY,
+    CONF_DETECT_NEGATIVE_JUMPS,
+    CONF_DETECT_ZERO_DROPS,
+    CONF_EPSILON,
+    CONF_EXCLUDED_STATISTICS,
+    CONF_LOOKBACK_DAYS,
+    CONF_MAX_DELTA_PER_HOUR,
+    CONF_OUTLIER_ENABLED,
+    CONF_OUTLIER_FACTOR,
+    CONF_OUTLIER_MIN_SAMPLES,
+    CONF_UPDATE_STATE,
+    DATA_BACKUP_COUNT,
+    DATA_LAST_SCAN,
+    DEFAULT_BACKUP_RETENTION_COUNT,
+    DEFAULT_BACKUP_RETENTION_DAYS,
+    DEFAULT_DETECT_NEGATIVE_JUMPS,
+    DEFAULT_DETECT_ZERO_DROPS,
+    DEFAULT_EPSILON,
+    DEFAULT_LOOKBACK_DAYS,
+    DEFAULT_MAX_DELTA_PER_HOUR,
+    DEFAULT_OUTLIER_ENABLED,
+    DEFAULT_OUTLIER_FACTOR,
+    DEFAULT_OUTLIER_MIN_SAMPLES,
+    DEFAULT_STRATEGY,
+    DEFAULT_UPDATE_STATE,
+    DOMAIN,
+    REPAIR_STRATEGIES,
+    SERVICE_FIX,
+    SERVICE_LIST_BACKUPS,
+    SERVICE_SCAN,
+    SERVICE_UNDO,
+    TABLE_SHORT_TERM,
+    TABLE_STATISTICS,
+)
+from .detector import detect_anomalies
+from .energy_sources import async_get_energy_dashboard_statistic_ids
+from .models import Anomaly, BackupEntry, DetectionConfig, PlannedChange
+from .planner import build_fix_plan
+from .recorder_io import (
+    apply_sum_adjustment,
+    async_list_sum_statistics,
+    async_load_statistics_series,
+    async_update_statistic_state,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+SIGNAL_STATE_UPDATED = f"{DOMAIN}_state_updated"
+
+_COMMON_SCAN_FIELDS: dict[Any, Any] = {
+    vol.Optional(ATTR_STATISTIC_IDS): vol.All(cv.ensure_list, [cv.string]),
+    vol.Optional(ATTR_START_TIME): cv.datetime,
+    vol.Optional(ATTR_END_TIME): cv.datetime,
+    vol.Optional(ATTR_TABLE, default=TABLE_STATISTICS): vol.In(
+        [TABLE_STATISTICS, TABLE_SHORT_TERM]
+    ),
+    vol.Optional(ATTR_DETECT_NEGATIVE_JUMPS): cv.boolean,
+    vol.Optional(ATTR_DETECT_ZERO_DROPS): cv.boolean,
+    vol.Optional(ATTR_MAX_DELTA_PER_HOUR): vol.Coerce(float),
+    vol.Optional(ATTR_OUTLIER_ENABLED): cv.boolean,
+    vol.Optional(ATTR_OUTLIER_FACTOR): vol.All(vol.Coerce(float), vol.Range(min=1.5)),
+    vol.Optional(ATTR_SCALE_FOR_GAPS, default=True): cv.boolean,
+    vol.Optional(ATTR_EPSILON): vol.All(vol.Coerce(float), vol.Range(min=0.0)),
+    vol.Optional(ATTR_STRATEGY): vol.In(REPAIR_STRATEGIES),
+}
+
+SERVICE_SCAN_SCHEMA = vol.Schema(_COMMON_SCAN_FIELDS)
+
+SERVICE_FIX_SCHEMA = vol.Schema(
+    {
+        **_COMMON_SCAN_FIELDS,
+        vol.Optional(ATTR_TARGETS): vol.All(
+            cv.ensure_list,
+            [
+                vol.Schema(
+                    {
+                        vol.Required("statistic_id"): cv.string,
+                        vol.Required("start_ts"): vol.Coerce(float),
+                    }
+                )
+            ],
+        ),
+        vol.Optional(ATTR_UPDATE_STATE): cv.boolean,
+        vol.Optional(ATTR_DRY_RUN, default=True): cv.boolean,
+    }
+)
+
+SERVICE_UNDO_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_BACKUP_ID): cv.string,
+        vol.Optional(ATTR_DRY_RUN, default=True): cv.boolean,
+    }
+)
+
+SERVICE_LIST_BACKUPS_SCHEMA = vol.Schema({})
+
+
+def _get_entry_settings(hass: HomeAssistant) -> dict[str, Any]:
+    """Read active config entry options (with defaults as fallback)."""
+    entries: list[ConfigEntry] = hass.config_entries.async_entries(DOMAIN)
+    merged: dict[str, Any] = {}
+    if entries:
+        entry = entries[0]
+        merged.update(entry.data)
+        merged.update(entry.options)
+    return merged
+
+
+def _build_detection_config(
+    settings: dict[str, Any],
+    call_data: dict[str, Any],
+    table: str,
+) -> DetectionConfig:
+    step_seconds = 300.0 if table == TABLE_SHORT_TERM else 3600.0
+    return DetectionConfig(
+        detect_negative_jumps=bool(
+            call_data.get(
+                ATTR_DETECT_NEGATIVE_JUMPS,
+                settings.get(CONF_DETECT_NEGATIVE_JUMPS, DEFAULT_DETECT_NEGATIVE_JUMPS),
+            )
+        ),
+        detect_zero_drops=bool(
+            call_data.get(
+                ATTR_DETECT_ZERO_DROPS,
+                settings.get(CONF_DETECT_ZERO_DROPS, DEFAULT_DETECT_ZERO_DROPS),
+            )
+        ),
+        max_delta_per_hour=float(
+            call_data.get(
+                ATTR_MAX_DELTA_PER_HOUR,
+                settings.get(CONF_MAX_DELTA_PER_HOUR, DEFAULT_MAX_DELTA_PER_HOUR),
+            )
+        ),
+        outlier_enabled=bool(
+            call_data.get(
+                ATTR_OUTLIER_ENABLED,
+                settings.get(CONF_OUTLIER_ENABLED, DEFAULT_OUTLIER_ENABLED),
+            )
+        ),
+        outlier_factor=float(
+            call_data.get(
+                ATTR_OUTLIER_FACTOR,
+                settings.get(CONF_OUTLIER_FACTOR, DEFAULT_OUTLIER_FACTOR),
+            )
+        ),
+        outlier_min_samples=int(
+            settings.get(CONF_OUTLIER_MIN_SAMPLES, DEFAULT_OUTLIER_MIN_SAMPLES)
+        ),
+        scale_for_gaps=bool(call_data.get(ATTR_SCALE_FOR_GAPS, True)),
+        expected_step_seconds=step_seconds,
+        epsilon=float(
+            call_data.get(ATTR_EPSILON, settings.get(CONF_EPSILON, DEFAULT_EPSILON))
+        ),
+    )
+
+
+def _format_local(ts: float) -> str:
+    return dt_util.as_local(datetime.fromtimestamp(ts, tz=dt_util.UTC)).isoformat()
+
+
+def _attach_local_time_anomaly(anomaly: Anomaly) -> Anomaly:
+    return Anomaly(
+        **{
+            **anomaly.__dict__,
+            "local_time": _format_local(anomaly.start_ts),
+        }
+    )
+
+
+def _attach_local_time_change(change: PlannedChange) -> PlannedChange:
+    return PlannedChange(
+        **{
+            **change.__dict__,
+            "local_time": _format_local(change.start_ts),
+        }
+    )
+
+
+async def _resolve_statistic_ids(
+    hass: HomeAssistant,
+    settings: dict[str, Any],
+    explicit_ids: list[str] | None,
+) -> tuple[list[str], list[str]]:
+    """Determine target statistic_ids and return (ids, warnings)."""
+    warnings: list[str] = []
+    excluded = set(settings.get(CONF_EXCLUDED_STATISTICS) or [])
+
+    if explicit_ids:
+        candidates = [sid for sid in explicit_ids if sid]
+    else:
+        candidates = await async_get_energy_dashboard_statistic_ids(hass)
+        if not candidates:
+            warnings.append(
+                "No Energy Dashboard statistics found. Pass statistic_ids explicitly."
+            )
+
+    available_sum_stats = await async_list_sum_statistics(hass)
+    resolved: list[str] = []
+    for sid in dict.fromkeys(candidates):
+        if sid in excluded and not explicit_ids:
+            continue
+        if sid not in available_sum_stats:
+            warnings.append(f"Skipped {sid}: not found or has_sum is false.")
+            continue
+        resolved.append(sid)
+    return resolved, warnings
+
+
+async def _run_scan(
+    hass: HomeAssistant,
+    call_data: dict[str, Any],
+) -> tuple[list[Anomaly], list[PlannedChange], dict[str, list], list[str], dict[str, Any]]:
+    settings = _get_entry_settings(hass)
+    table: str = call_data.get(ATTR_TABLE, TABLE_STATISTICS)
+    strategy: str = call_data.get(
+        ATTR_STRATEGY, settings.get(CONF_DEFAULT_STRATEGY, DEFAULT_STRATEGY)
+    )
+    config = _build_detection_config(settings, call_data, table)
+
+    start_time: datetime | None = call_data.get(ATTR_START_TIME)
+    end_time: datetime | None = call_data.get(ATTR_END_TIME)
+    if start_time is None:
+        lookback_days = int(settings.get(CONF_LOOKBACK_DAYS, DEFAULT_LOOKBACK_DAYS))
+        if lookback_days > 0:
+            start_time = dt_util.utcnow() - timedelta(days=lookback_days)
+
+    statistic_ids, warnings = await _resolve_statistic_ids(
+        hass, settings, call_data.get(ATTR_STATISTIC_IDS)
+    )
+    series_map = await async_load_statistics_series(
+        hass,
+        statistic_ids,
+        start_time=start_time,
+        end_time=end_time,
+        table=table,
+    )
+
+    all_anomalies: list[Anomaly] = []
+    points_by_id: dict[str, list] = {}
+    for stat_id in statistic_ids:
+        series = series_map.get(stat_id)
+        if series is None or not series.points:
+            continue
+        points_by_id[stat_id] = series.points
+        detected = detect_anomalies(
+            stat_id,
+            series.points,
+            config=config,
+            table=table,
+            unit_of_measurement=series.unit_of_measurement,
+        )
+        all_anomalies.extend(_attach_local_time_anomaly(a) for a in detected)
+
+    plan = [
+        _attach_local_time_change(c)
+        for c in build_fix_plan(
+            all_anomalies,
+            points_by_id,
+            strategy=strategy,
+            epsilon=config.epsilon,
+        )
+    ]
+
+    meta = {
+        "table": table,
+        "strategy": strategy,
+        "scanned_count": len(points_by_id),
+        "start_time": dt_util.as_utc(start_time).isoformat() if start_time else None,
+        "end_time": dt_util.as_utc(end_time).isoformat() if end_time else None,
+    }
+    return all_anomalies, plan, points_by_id, warnings, meta
+
+
+def _update_backup_count_state(hass: HomeAssistant, backup_dir: Path) -> int:
+    count = len(list_backups(backup_dir))
+    hass.data.setdefault(DOMAIN, {})[DATA_BACKUP_COUNT] = count
+    return count
+
+
+async def async_register_services(hass: HomeAssistant, backup_dir: Path) -> None:
+    """Register admin-only services for energy_spike_cleaner."""
+    hass.data.setdefault(DOMAIN, {})
+    await hass.async_add_executor_job(_update_backup_count_state, hass, backup_dir)
+
+    async def handle_scan(call: ServiceCall) -> ServiceResponse:
+        anomalies, plan, _points, warnings, meta = await _run_scan(hass, dict(call.data))
+        total_adjustment = round(sum(c.adjustment for c in plan), 6)
+        summary = {
+            **meta,
+            "anomaly_count": len(anomalies),
+            "planned_change_count": len(plan),
+            "total_suggested_adjustment": total_adjustment,
+        }
+        hass.data[DOMAIN][DATA_LAST_SCAN] = {
+            "timestamp": dt_util.utcnow().isoformat(),
+            **summary,
+        }
+        async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
+        return {
+            "summary": summary,
+            "anomalies": [a.to_dict() for a in anomalies],
+            "preview_plan": [c.to_dict() for c in plan],
+            "warnings": warnings,
+        }
+
+    async def handle_fix(call: ServiceCall) -> ServiceResponse:
+        settings = _get_entry_settings(hass)
+        dry_run: bool = bool(call.data.get(ATTR_DRY_RUN, True))
+        update_state: bool = bool(
+            call.data.get(
+                ATTR_UPDATE_STATE,
+                settings.get(CONF_UPDATE_STATE, DEFAULT_UPDATE_STATE),
+            )
+        )
+        targets = call.data.get(ATTR_TARGETS)
+
+        _anomalies, plan, _points, warnings, meta = await _run_scan(hass, dict(call.data))
+
+        if targets:
+            allowed = {(t["statistic_id"], float(t["start_ts"])) for t in targets}
+            plan = [c for c in plan if (c.statistic_id, c.start_ts) in allowed]
+
+        if not plan:
+            return {
+                "applied": False,
+                "dry_run": dry_run,
+                "backup_id": None,
+                "summary": {**meta, "change_count": 0, "total_adjustment": 0.0},
+                "changes": [],
+                "warnings": warnings,
+            }
+
+        total_adjustment = round(sum(c.adjustment for c in plan), 6)
+        if dry_run:
+            return {
+                "applied": False,
+                "dry_run": True,
+                "backup_id": None,
+                "summary": {
+                    **meta,
+                    "change_count": len(plan),
+                    "total_adjustment": total_adjustment,
+                    "update_state": update_state,
+                },
+                "changes": [c.to_dict() for c in plan],
+                "warnings": warnings,
+            }
+
+        # 1. Always create an atomic backup FIRST before mutating the recorder DB.
+        backup_entries = [
+            BackupEntry(
+                statistic_id=c.statistic_id,
+                table=c.table,
+                unit_of_measurement=c.unit_of_measurement,
+                start_ts=c.start_ts,
+                old_state=c.old_state,
+                new_state=c.new_state if update_state else c.old_state,
+                old_sum=c.old_sum,
+                applied_adjustment=c.adjustment,
+                state_updated=bool(update_state and c.new_state is not None),
+            )
+            for c in plan
+        ]
+        try:
+            backup_record = await hass.async_add_executor_job(
+                lambda: create_backup(
+                    backup_dir,
+                    strategy=meta["strategy"],
+                    update_state=update_state,
+                    entries=backup_entries,
+                )
+            )
+        except Exception as err:
+            raise ServiceValidationError(
+                f"Backup failed; database was not modified: {err}"
+            ) from err
+
+        # 2. Apply cumulative sum adjustments via HA's official recorder API
+        #    and optionally smooth the `state` column.
+        for change in plan:
+            if abs(change.adjustment) > 0:
+                apply_sum_adjustment(
+                    hass,
+                    statistic_id=change.statistic_id,
+                    start_ts=change.start_ts,
+                    adjustment=change.adjustment,
+                    unit_of_measurement=change.unit_of_measurement,
+                )
+            if update_state and change.new_state is not None:
+                updated_rows = await async_update_statistic_state(
+                    hass,
+                    statistic_id=change.statistic_id,
+                    start_ts=change.start_ts,
+                    new_state=change.new_state,
+                    table=change.table,
+                )
+                if updated_rows == 0:
+                    warnings.append(
+                        f"State row not found for {change.statistic_id} at {change.local_time}."
+                    )
+
+        # 3. Prune old backups according to retention settings AFTER success.
+        max_count = int(
+            settings.get(CONF_BACKUP_RETENTION_COUNT, DEFAULT_BACKUP_RETENTION_COUNT)
+        )
+        max_days = int(
+            settings.get(CONF_BACKUP_RETENTION_DAYS, DEFAULT_BACKUP_RETENTION_DAYS)
+        )
+        await hass.async_add_executor_job(
+            lambda: prune_backups(backup_dir, max_count=max_count, max_age_days=max_days)
+        )
+        await hass.async_add_executor_job(_update_backup_count_state, hass, backup_dir)
+        async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
+
+        return {
+            "applied": True,
+            "dry_run": False,
+            "backup_id": backup_record.backup_id,
+            "summary": {
+                **meta,
+                "change_count": len(plan),
+                "total_adjustment": total_adjustment,
+                "update_state": update_state,
+            },
+            "changes": [c.to_dict() for c in plan],
+            "warnings": warnings,
+        }
+
+    async def handle_undo(call: ServiceCall) -> ServiceResponse:
+        backup_id: str = call.data[ATTR_BACKUP_ID]
+        dry_run: bool = bool(call.data.get(ATTR_DRY_RUN, True))
+
+        try:
+            record = await hass.async_add_executor_job(load_backup, backup_dir, backup_id)
+        except FileNotFoundError as err:
+            raise ServiceValidationError(f"Backup '{backup_id}' not found.") from err
+        except ValueError as err:
+            raise ServiceValidationError(f"Invalid backup ID '{backup_id}'.") from err
+
+        warnings: list[str] = []
+        newer = await hass.async_add_executor_job(
+            find_newer_overlapping_backups, backup_dir, record
+        )
+        if newer:
+            warnings.append(
+                "Newer backups modified the same statistics "
+                f"({', '.join(newer)}). Consider undoing newest backups first (LIFO)."
+            )
+
+        reverted = [
+            {
+                "statistic_id": e.statistic_id,
+                "table": e.table,
+                "start_ts": e.start_ts,
+                "local_time": _format_local(e.start_ts),
+                "revert_adjustment": round(-e.applied_adjustment, 6),
+                "restore_state": e.old_state if e.state_updated else None,
+            }
+            for e in record.entries
+        ]
+
+        if dry_run:
+            return {
+                "restored": False,
+                "dry_run": True,
+                "backup_id": backup_id,
+                "reverted_points": reverted,
+                "warnings": warnings,
+            }
+
+        for entry in record.entries:
+            if abs(entry.applied_adjustment) > 0:
+                apply_sum_adjustment(
+                    hass,
+                    statistic_id=entry.statistic_id,
+                    start_ts=entry.start_ts,
+                    adjustment=-entry.applied_adjustment,
+                    unit_of_measurement=entry.unit_of_measurement,
+                )
+            if entry.state_updated and entry.old_state is not None:
+                await async_update_statistic_state(
+                    hass,
+                    statistic_id=entry.statistic_id,
+                    start_ts=entry.start_ts,
+                    new_state=entry.old_state,
+                    table=entry.table,
+                )
+
+        async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
+        return {
+            "restored": True,
+            "dry_run": False,
+            "backup_id": backup_id,
+            "reverted_points": reverted,
+            "warnings": warnings,
+        }
+
+    async def handle_list_backups(call: ServiceCall) -> ServiceResponse:
+        records = await hass.async_add_executor_job(list_backups, backup_dir)
+        return {
+            "count": len(records),
+            "backups": [r.to_summary_dict() for r in records],
+        }
+
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_SCAN,
+        handle_scan,
+        schema=SERVICE_SCAN_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_FIX,
+        handle_fix,
+        schema=SERVICE_FIX_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_UNDO,
+        handle_undo,
+        schema=SERVICE_UNDO_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_LIST_BACKUPS,
+        handle_list_backups,
+        schema=SERVICE_LIST_BACKUPS_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )

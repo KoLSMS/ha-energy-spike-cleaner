@@ -130,9 +130,12 @@ data:
 |---|---|
 | `button.energy_spike_cleaner_scan_energy_dashboard_preview` | Runs a read-only preview scan across all configured Energy Dashboard statistics and creates a summary notification. |
 | `button.energy_spike_cleaner_repair_anomalies_with_backup` | Creates an atomic JSON backup and applies configured repairs to Energy Dashboard statistics. |
-| `button.energy_spike_cleaner_undo_latest_backup` | Reverts the newest non-reverted backup snapshot and shows a result notification. |
+| `button.energy_spike_cleaner_undo_latest_backup` | Reverts the last applied repair (using the newest active backup) and shows a result notification. |
 | `sensor.energy_spike_cleaner_last_scan_anomalies` | Number of anomalies found in the last scan (`by_type`, `by_sensor`, and `top_anomalies` in attributes). |
 | `sensor.energy_spike_cleaner_stored_backups` | Number of stored atomic JSON backups (latest 20 summaries incl. `backup_id` & `reverted_at` in attributes). |
+
+> [!TIP]
+> After pressing **Scan Energy Dashboard (preview)**, check **Notifications** in Home Assistant's sidebar for a compact breakdown by type, sensor, and the largest findings — or inspect the attributes of `sensor.energy_spike_cleaner_last_scan_anomalies`.
 
 ## Support
 

@@ -143,7 +143,7 @@
         "name": "Repair anomalies (with backup)"
       },
       "undo_latest": {
-        "name": "Undo latest backup"
+        "name": "Undo last repair"
       }
     },
     "sensor": {

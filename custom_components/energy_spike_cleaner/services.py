@@ -466,16 +466,15 @@ def _notify_scan_preview(
     if top:
         lines.append("")
         lines.append("**Größte Treffer:**" if de else "**Largest anomalies:**")
-        lines.append("| Sensor | Zeit | Typ | Delta | Korrektur |" if de else "| Sensor | Time | Type | Delta | Adjustment |")
-        lines.append("|---|---|---|---:|---:|")
+        adj_label = "Korrektur" if de else "Adjustment"
         for item in top[:10]:
             unit = f" {item['unit']}" if item.get("unit") else ""
             when = str(item.get("local_time") or "")[:16].replace("T", " ")
             adj = item.get("adjustment")
-            adj_str = f"{adj:g}{unit}" if adj is not None else "—"
+            adj_str = f" ({adj_label}: **{adj:g}{unit}**)" if adj is not None else ""
             lines.append(
-                f"| `{item['statistic_id']}` | {when} | `{item['type']}` | "
-                f"{item['delta']:g}{unit} | {adj_str} |"
+                f"- **{when}** · `{item['type']}`\n"
+                f"  `{item['statistic_id']}`: **{item['delta']:g}{unit}**{adj_str}"
             )
 
     if warnings:

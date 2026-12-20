@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.2
+
+- Replaced the wide 5-column Markdown table in the scan preview notification with a compact mobile/sidebar-friendly bullet list so long `statistic_id`s are never cut off.
+- Renamed the undo button from **Undo latest backup** / **Letztes Backup rückgängig machen** to **Undo last repair** / **Letzte Reparatur rückgängig machen**.
+- Documented where to inspect scan findings (Notifications sidebar + sensor attributes).
+
 ## 1.2.1
 
 - Added clear German and English `data_description` helper texts in Config Flow and Options Flow (`lookback_days`, `max_delta_per_hour`, `outlier_factor`, `outlier_min_abs_delta`, `update_state`).

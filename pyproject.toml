@@ -1,6 +1,6 @@
 [project]
 name = "ha-energy-spike-cleaner"
-version = "1.4.0"
+version = "1.4.1"
 description = "Home Assistant custom integration to detect, preview, repair, and undo spikes and anomalies in Long-Term Statistics."
 requires-python = ">=3.12"
 

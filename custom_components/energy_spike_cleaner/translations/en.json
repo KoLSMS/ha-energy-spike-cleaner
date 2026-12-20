@@ -167,7 +167,7 @@
         "name": "Repair negative jumps only"
       },
       "apply_fix": {
-        "name": "Repair anomalies (with backup)"
+        "name": "Repair all anomalies (with backup)"
       },
       "undo_latest": {
         "name": "Undo last repair"

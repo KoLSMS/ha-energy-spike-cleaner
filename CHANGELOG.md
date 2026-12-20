@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1
+
+- Clarified the bulk repair button label from **Repair anomalies (with backup)** / **Anomalien reparieren (mit Backup)** to **Repair all anomalies (with backup)** / **Alle Anomalien reparieren (mit Backup)**.
+
 ## 1.4.0
 
 - Separated **Negative jumps** (`negative_jump`) from **Positive outliers / limits** (`outlier` + `threshold_exceeded`) with two new diagnostic sensors (both using `RestoreEntity`).

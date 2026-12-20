@@ -167,7 +167,7 @@
         "name": "Nur negative Sprünge reparieren"
       },
       "apply_fix": {
-        "name": "Anomalien reparieren (mit Backup)"
+        "name": "Alle Anomalien reparieren (mit Backup)"
       },
       "undo_latest": {
         "name": "Letzte Reparatur rückgängig machen"

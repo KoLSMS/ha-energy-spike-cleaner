@@ -43,6 +43,7 @@ from .const import (
     DOMAIN,
     NAME,
     REPAIR_STRATEGIES,
+    localize_anomaly_type,
 )
 from .services import async_apply_selected_targets, async_run_dashboard_scan_preview
 
@@ -337,12 +338,14 @@ class EnergySpikeCleanerOptionsFlow(OptionsFlow):
             )
 
         options: list[selector.SelectOptionDict] = []
+        is_de = (self.hass.config.language or "").lower().startswith("de")
         for item in cached:
             unit = f" {item['unit_of_measurement']}" if item.get("unit_of_measurement") else ""
             when = str(item.get("local_time") or "")[:16].replace("T", " ")
+            type_label = localize_anomaly_type(str(item["anomaly_type"]), is_de=is_de)
             label = (
                 f"{when} · {item['statistic_id']} · "
-                f"{float(item['delta_sum']):g}{unit} ({item['anomaly_type']})"
+                f"{float(item['delta_sum']):g}{unit} ({type_label})"
             )
             value = f"{item['statistic_id']}|{item['start_ts']}"
             options.append(selector.SelectOptionDict(value=value, label=label))

@@ -11,19 +11,26 @@ from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DATA_LAST_SCAN_ANOMALIES, DATA_SELECTED_ANOMALY, DOMAIN, NAME
+from .const import (
+    DATA_LAST_SCAN_ANOMALIES,
+    DATA_SELECTED_ANOMALY,
+    DOMAIN,
+    NAME,
+    localize_anomaly_type,
+)
 from .services import SIGNAL_STATE_UPDATED
 
 EMPTY_OPTION = "—"
 
 
-def format_anomaly_option(item: dict[str, Any]) -> str:
+def format_anomaly_option(item: dict[str, Any], *, is_de: bool = False) -> str:
     """Format a cached anomaly entry as a readable dropdown label."""
     unit = f" {item['unit_of_measurement']}" if item.get("unit_of_measurement") else ""
     when = str(item.get("local_time") or "")[:16].replace("T", " ")
+    type_label = localize_anomaly_type(str(item["anomaly_type"]), is_de=is_de)
     return (
         f"{when} · {item['statistic_id']} · "
-        f"{float(item['delta_sum']):g}{unit} ({item['anomaly_type']})"
+        f"{float(item['delta_sum']):g}{unit} ({type_label})"
     )
 
 
@@ -31,9 +38,10 @@ def _option_map(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
     cached: list[dict[str, Any]] = list(
         hass.data.get(DOMAIN, {}).get(DATA_LAST_SCAN_ANOMALIES) or []
     )
+    is_de = (hass.config.language or "").lower().startswith("de")
     mapping: dict[str, dict[str, Any]] = {}
     for item in cached:
-        label = format_anomaly_option(item)
+        label = format_anomaly_option(item, is_de=is_de)
         # Ensure uniqueness if two identical labels ever occur
         unique_label = label
         suffix = 2

@@ -20,6 +20,26 @@ ANOMALY_ZERO_DROP: Final = "zero_drop"
 ANOMALY_THRESHOLD: Final = "threshold_exceeded"
 ANOMALY_OUTLIER: Final = "outlier"
 
+ANOMALY_LABELS_DE: Final[dict[str, str]] = {
+    ANOMALY_NEGATIVE_JUMP: "Negativer Sprung",
+    ANOMALY_ZERO_DROP: "0-Einbruch",
+    ANOMALY_THRESHOLD: "Limit überschritten",
+    ANOMALY_OUTLIER: "Ausreißer",
+}
+
+ANOMALY_LABELS_EN: Final[dict[str, str]] = {
+    ANOMALY_NEGATIVE_JUMP: "Negative jump",
+    ANOMALY_ZERO_DROP: "Zero drop",
+    ANOMALY_THRESHOLD: "Threshold exceeded",
+    ANOMALY_OUTLIER: "Outlier",
+}
+
+
+def localize_anomaly_type(anomaly_type: str, *, is_de: bool) -> str:
+    """Return a user-friendly localized label for an anomaly_type code."""
+    labels = ANOMALY_LABELS_DE if is_de else ANOMALY_LABELS_EN
+    return labels.get(anomaly_type, anomaly_type)
+
 # Repair strategies
 STRATEGY_REMOVE_SPIKE: Final = "remove_spike"
 STRATEGY_INTERPOLATE: Final = "interpolate"

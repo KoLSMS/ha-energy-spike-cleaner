@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.2
+
+- Localized anomaly type labels (`Ausreißer` / `Outlier`, `Negativer Sprung` / `Negative jump`, `0-Einbruch` / `Zero drop`, `Limit überschritten` / `Threshold exceeded`) in the device dropdown, the selective repair checklist, and persistent notifications.
+
 ## 1.3.1
 
 - Added **`Selected anomaly`** dropdown (`select`) and **`Repair selected anomaly`** button directly under **Controls** on the device page so individual findings can be picked and repaired without leaving the device view.

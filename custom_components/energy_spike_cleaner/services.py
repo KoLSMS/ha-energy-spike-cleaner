@@ -91,6 +91,7 @@ from .const import (
     SERVICE_UNDO,
     TABLE_SHORT_TERM,
     TABLE_STATISTICS,
+    localize_anomaly_type,
 )
 from .detector import detect_anomalies
 from .energy_sources import async_get_energy_dashboard_statistic_ids
@@ -447,7 +448,7 @@ def _notify_scan_preview(
             f"**{count}** Anomalien gefunden. *Es wurde noch nichts geändert.*"
         )
         lines.append("")
-        lines.append("**Nach Typ:** " + ", ".join(f"`{k}`: {v}" for k, v in summary.get("by_type", {}).items()))
+        lines.append("**Nach Typ:** " + ", ".join(f"`{localize_anomaly_type(k, is_de=True)}`: {v}" for k, v in summary.get("by_type", {}).items()))
         lines.append("")
         lines.append("**Nach Sensor:**")
     else:
@@ -457,7 +458,7 @@ def _notify_scan_preview(
             f"**{count}** anomalies found. *Nothing was modified yet.*"
         )
         lines.append("")
-        lines.append("**By type:** " + ", ".join(f"`{k}`: {v}" for k, v in summary.get("by_type", {}).items()))
+        lines.append("**By type:** " + ", ".join(f"`{localize_anomaly_type(k, is_de=False)}`: {v}" for k, v in summary.get("by_type", {}).items()))
         lines.append("")
         lines.append("**By sensor:**")
 
@@ -475,7 +476,7 @@ def _notify_scan_preview(
             adj = item.get("adjustment")
             adj_str = f" ({adj_label}: **{adj:g}{unit}**)" if adj is not None else ""
             lines.append(
-                f"- **{when}** · `{item['type']}`\n"
+                f"- **{when}** · `{localize_anomaly_type(str(item['type']), is_de=de)}`\n"
                 f"  `{item['statistic_id']}`: **{item['delta']:g}{unit}**{adj_str}"
             )
 

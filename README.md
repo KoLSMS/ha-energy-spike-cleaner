@@ -57,7 +57,7 @@ Home Assistant's built-in *Developer Tools → Statistics* UI only lets you edit
   <tr>
     <td><img src="docs/screenshots/options-menu-v15.png" alt="Configure menu" width="260" /></td>
     <td><img src="docs/screenshots/scan-notification-v15.png" alt="Sidebar scan preview notification" width="260" /></td>
-    <td><img src="docs/screenshots/device-controls-v15.png" alt="Device controls and diagnostics" width="260" /></td>
+    <td><img src="docs/screenshots/device-controls-v153.png" alt="Device controls and diagnostics" width="260" /></td>
   </tr>
 </table>
 
@@ -131,8 +131,8 @@ data:
 | `button.energy_spike_cleaner_scan_energy_dashboard_preview` | Runs a read-only preview scan across all configured Energy Dashboard statistics and creates a compact notification. |
 | `select.energy_spike_cleaner_selected_anomaly_positive` | Dropdown to pick a single positive / non-negative anomaly (`outlier`, `threshold_exceeded`, `zero_drop`). |
 | `button.energy_spike_cleaner_repair_selected_anomaly` | Repairs only the anomaly currently selected in the positive dropdown (with automatic atomic backup). |
-| `select.energy_spike_cleaner_selected_negative_jump` | Dropdown to pick a single negative jump (`negative_jump`). |
-| `button.energy_spike_cleaner_repair_selected_negative_jump` | Repairs only the negative jump currently selected in the negative dropdown (with automatic atomic backup). |
+| `select.energy_spike_cleaner_negative_jump_selected` | Dropdown to pick a single negative jump (`negative_jump`). |
+| `button.energy_spike_cleaner_negative_jump_repair` | Repairs only the negative jump currently selected in the negative dropdown (with automatic atomic backup). |
 | `button.energy_spike_cleaner_repair_negative_jumps_only` | Repairs strictly all negative jumps (`negative_jump`) without touching positive outliers or thresholds. |
 | `button.energy_spike_cleaner_repair_all_anomalies_with_backup` | Creates an atomic JSON backup and applies configured repairs to all detected Energy Dashboard anomalies. |
 | `button.energy_spike_cleaner_undo_last_repair` | Reverts the last applied repair (using the newest active backup) and shows a result notification. |

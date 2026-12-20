@@ -160,11 +160,19 @@
       "scan_preview": {
         "name": "Scan Energy Dashboard (preview)"
       },
+      "repair_selected": {
+        "name": "Repair selected anomaly"
+      },
       "apply_fix": {
         "name": "Repair anomalies (with backup)"
       },
       "undo_latest": {
         "name": "Undo last repair"
+      }
+    },
+    "select": {
+      "selected_anomaly": {
+        "name": "Selected anomaly"
       }
     },
     "sensor": {

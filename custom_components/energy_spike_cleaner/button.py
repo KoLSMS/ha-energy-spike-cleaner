@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from homeassistant.components import persistent_notification
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, NAME
+from .const import DATA_SELECTED_ANOMALY, DOMAIN, NAME, NOTIFICATION_ID
 from .services import (
     async_apply_dashboard_fix,
+    async_apply_selected_targets,
     async_run_dashboard_scan_preview,
     async_undo_latest_backup,
 )
@@ -25,6 +27,7 @@ async def async_setup_entry(
     async_add_entities(
         [
             ScanEnergyDashboardButton(entry),
+            RepairSelectedAnomalyButton(entry),
             ApplyFixButton(entry),
             UndoLatestBackupButton(entry),
         ]
@@ -59,6 +62,45 @@ class ScanEnergyDashboardButton(_BaseCleanerButton):
     async def async_press(self) -> None:
         """Execute a read-only scan preview and create a summary notification."""
         await async_run_dashboard_scan_preview(self.hass)
+
+
+class RepairSelectedAnomalyButton(_BaseCleanerButton):
+    """Repairs only the anomaly currently picked in the Selected anomaly dropdown."""
+
+    _attr_translation_key = "repair_selected"
+    _attr_icon = "mdi:wrench-check"
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry)
+        self._attr_unique_id = f"{entry.entry_id}_repair_selected"
+
+    async def async_press(self) -> None:
+        """Apply a targeted repair to the selected anomaly with an atomic backup."""
+        selected_key: str | None = self.hass.data.get(DOMAIN, {}).get(
+            DATA_SELECTED_ANOMALY
+        )
+        de = (self.hass.config.language or "").lower().startswith("de")
+        if not selected_key or "|" not in selected_key:
+            persistent_notification.async_create(
+                self.hass,
+                (
+                    "Bitte zuerst scannen und im Auswahlfeld eine Anomalie wählen."
+                    if de
+                    else "Please run a scan first and pick an anomaly from the dropdown."
+                ),
+                title=(
+                    "Energy Spike Cleaner: Keine Anomalie gewählt"
+                    if de
+                    else "Energy Spike Cleaner: No anomaly selected"
+                ),
+                notification_id=NOTIFICATION_ID,
+            )
+            return
+        stat_id, ts_str = selected_key.rsplit("|", 1)
+        await async_apply_selected_targets(
+            self.hass,
+            [{"statistic_id": stat_id, "start_ts": float(ts_str)}],
+        )
 
 
 class ApplyFixButton(_BaseCleanerButton):

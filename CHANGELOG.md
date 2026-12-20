@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.1
+
+- Added **`Selected anomaly`** dropdown (`select`) and **`Repair selected anomaly`** button directly under **Controls** on the device page so individual findings can be picked and repaired without leaving the device view.
+- Added **`RestoreEntity`** to **`Last scan anomalies`** so the last scan count and breakdown attributes survive Home Assistant restarts instead of resetting to `unknown`.
+
 ## 1.3.0
 
 - Added **Review & repair selected anomalies** / **Einzelne Anomalien prüfen & bereinigen** directly in the **Configure** menu (Options Flow) as a native checkbox list of up to 50 largest detected anomalies — repair only the genuine spikes with an automatic atomic backup.

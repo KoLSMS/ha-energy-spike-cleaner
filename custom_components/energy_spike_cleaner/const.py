@@ -97,6 +97,7 @@ ATTR_DELETE_AFTER_UNDO: Final = "delete_after_undo"
 # Signals / runtime data keys
 DATA_LAST_SCAN: Final = "last_scan"
 DATA_LAST_SCAN_ANOMALIES: Final = "last_scan_anomalies"
+DATA_SELECTED_ANOMALY: Final = "selected_anomaly"
 DATA_BACKUP_COUNT: Final = "backup_count"
 DATA_BACKUP_SUMMARIES: Final = "backup_summaries"
 MAX_BACKUP_SUMMARIES_ATTR: Final = 20

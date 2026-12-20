@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import (
     DATA_BACKUP_COUNT,
@@ -64,8 +65,8 @@ class _BaseCleanerSensor(SensorEntity):
         self.async_write_ha_state()
 
 
-class LastScanAnomaliesSensor(_BaseCleanerSensor):
-    """Reports the number of anomalies found during the last scan service call."""
+class LastScanAnomaliesSensor(_BaseCleanerSensor, RestoreEntity):
+    """Reports the number of anomalies found during the last scan (restored on restart)."""
 
     _attr_translation_key = "last_scan_anomalies"
     _attr_icon = "mdi:chart-bell-curve-cumulative"
@@ -73,18 +74,36 @@ class LastScanAnomaliesSensor(_BaseCleanerSensor):
     def __init__(self, entry: ConfigEntry) -> None:
         super().__init__(entry)
         self._attr_unique_id = f"{entry.entry_id}_last_scan_anomalies"
+        self._restored_value: int | None = None
+        self._restored_attrs: dict[str, Any] = {}
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self.hass.data.get(DOMAIN, {}).get(DATA_LAST_SCAN) is not None:
+            return
+        last_state = await self.async_get_last_state()
+        if last_state is None or last_state.state in ("unknown", "unavailable", ""):
+            return
+        try:
+            self._restored_value = int(float(last_state.state))
+        except (TypeError, ValueError):
+            self._restored_value = None
+        if last_state.attributes:
+            self._restored_attrs = dict(last_state.attributes)
 
     @property
     def native_value(self) -> int | None:
         data = self.hass.data.get(DOMAIN, {}).get(DATA_LAST_SCAN)
-        if not isinstance(data, dict):
-            return None
-        return int(data.get("anomaly_count", 0))
+        if isinstance(data, dict):
+            return int(data.get("anomaly_count", 0))
+        return self._restored_value
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.hass.data.get(DOMAIN, {}).get(DATA_LAST_SCAN)
-        return dict(data) if isinstance(data, dict) else {}
+        if isinstance(data, dict):
+            return dict(data)
+        return dict(self._restored_attrs)
 
 
 class BackupCountSensor(_BaseCleanerSensor):

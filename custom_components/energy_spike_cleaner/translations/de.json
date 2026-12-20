@@ -160,11 +160,19 @@
       "scan_preview": {
         "name": "Energie-Dashboard scannen (Vorschau)"
       },
+      "repair_selected": {
+        "name": "Ausgewählte Anomalie reparieren"
+      },
       "apply_fix": {
         "name": "Anomalien reparieren (mit Backup)"
       },
       "undo_latest": {
         "name": "Letzte Reparatur rückgängig machen"
+      }
+    },
+    "select": {
+      "selected_anomaly": {
+        "name": "Ausgewählte Anomalie"
       }
     },
     "sensor": {

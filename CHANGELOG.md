@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+
+- Added clear German and English `data_description` helper texts in Config Flow and Options Flow (`lookback_days`, `max_delta_per_hour`, `outlier_factor`, `outlier_min_abs_delta`, `update_state`).
+
 ## 1.2.0
 
 - Added **breakdown attributes** on `Last scan anomalies`: `by_type`, `by_sensor`, and `top_anomalies` (up to 15 largest findings, compact under HA's recorder attribute limit).

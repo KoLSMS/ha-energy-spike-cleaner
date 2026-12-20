@@ -12,6 +12,12 @@
           "outlier_enabled": "Enable statistical outlier detection (median/IQR)",
           "outlier_factor": "Outlier factor",
           "outlier_min_abs_delta": "Minimum delta for outliers (native unit/h)"
+        },
+        "data_description": {
+          "lookback_days": "How many days back each scan looks. Set to 0 to scan the full recorded history.",
+          "max_delta_per_hour": "Optional hard limit per hour in the sensor's native unit (e.g. kWh or m³). 0 disables this rule.",
+          "outlier_factor": "How many times larger than normal hourly consumption a jump must be to count as an outlier (e.g. 10 = 10x typical usage; higher = fewer false positives).",
+          "outlier_min_abs_delta": "Absolute minimum hourly increase required before an outlier is flagged (e.g. 1 kWh/h), preventing false alarms on tiny standby devices."
         }
       },
       "repair_and_backups": {
@@ -24,6 +30,9 @@
           "backup_retention_days": "Maximum backup age (days)",
           "excluded_statistics": "Excluded sensors (when scanning Energy Dashboard)",
           "back": "Back without saving this step"
+        },
+        "data_description": {
+          "update_state": "Also smooths the stored state value so future scans do not report the same spike again."
         }
       }
     },
@@ -56,6 +65,12 @@
           "outlier_factor": "Outlier factor",
           "outlier_min_abs_delta": "Minimum delta for outliers (native unit/h)",
           "back": "Back without saving"
+        },
+        "data_description": {
+          "lookback_days": "How many days back each scan looks. Set to 0 to scan the full recorded history.",
+          "max_delta_per_hour": "Optional hard limit per hour in the sensor's native unit (e.g. kWh or m³). 0 disables this rule.",
+          "outlier_factor": "How many times larger than normal hourly consumption a jump must be to count as an outlier (e.g. 10 = 10x typical usage; higher = fewer false positives).",
+          "outlier_min_abs_delta": "Absolute minimum hourly increase required before an outlier is flagged (e.g. 1 kWh/h), preventing false alarms on tiny standby devices."
         }
       },
       "repair": {
@@ -64,6 +79,9 @@
           "default_strategy": "Default repair strategy",
           "update_state": "Also update state column (in addition to sum)",
           "back": "Back without saving"
+        },
+        "data_description": {
+          "update_state": "Also smooths the stored state value so future scans do not report the same spike again."
         }
       },
       "backups": {

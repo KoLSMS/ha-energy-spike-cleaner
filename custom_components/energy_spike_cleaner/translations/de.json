@@ -12,6 +12,12 @@
           "outlier_enabled": "Statistische Ausreißer-Erkennung (Median/IQR)",
           "outlier_factor": "Ausreißer-Faktor",
           "outlier_min_abs_delta": "Mindest-Delta für Ausreißer (Nativeinheit/h)"
+        },
+        "data_description": {
+          "lookback_days": "Wie viele Tage zurück jeder Scan prüft. 0 durchsucht die gesamte vorhandene Historie.",
+          "max_delta_per_hour": "Optionales festes Limit pro Stunde in der Sensoreinheit (z. B. kWh oder m³). 0 deaktiviert die Regel.",
+          "outlier_factor": "Wie viel Mal größer als der typische Stundenverbrauch ein Sprung sein muss (z. B. 10 = 10× Normalverbrauch; größer = weniger Fehlalarme).",
+          "outlier_min_abs_delta": "Absolute Untergrenze pro Stunde, ab der ein Ausreißer überhaupt gemeldet wird (z. B. 1 kWh/h). Verhindert Fehlalarme bei Standby-Geräten."
         }
       },
       "repair_and_backups": {
@@ -24,6 +30,9 @@
           "backup_retention_days": "Maximales Alter von Backups (Tage)",
           "excluded_statistics": "Ausgeschlossene Sensoren (beim Energie-Dashboard-Scan)",
           "back": "Zurück (ohne diesen Schritt zu speichern)"
+        },
+        "data_description": {
+          "update_state": "Glättet zusätzlich den gespeicherten state-Wert, damit künftige Scans denselben Spike nicht erneut melden."
         }
       }
     },
@@ -56,6 +65,12 @@
           "outlier_factor": "Ausreißer-Faktor",
           "outlier_min_abs_delta": "Mindest-Delta für Ausreißer (Nativeinheit/h)",
           "back": "Zurück ohne zu speichern"
+        },
+        "data_description": {
+          "lookback_days": "Wie viele Tage zurück jeder Scan prüft. 0 durchsucht die gesamte vorhandene Historie.",
+          "max_delta_per_hour": "Optionales festes Limit pro Stunde in der Sensoreinheit (z. B. kWh oder m³). 0 deaktiviert die Regel.",
+          "outlier_factor": "Wie viel Mal größer als der typische Stundenverbrauch ein Sprung sein muss (z. B. 10 = 10× Normalverbrauch; größer = weniger Fehlalarme).",
+          "outlier_min_abs_delta": "Absolute Untergrenze pro Stunde, ab der ein Ausreißer überhaupt gemeldet wird (z. B. 1 kWh/h). Verhindert Fehlalarme bei Standby-Geräten."
         }
       },
       "repair": {
@@ -64,6 +79,9 @@
           "default_strategy": "Standard-Reparaturstrategie",
           "update_state": "Zusätzlich auch state-Spalte aktualisieren",
           "back": "Zurück ohne zu speichern"
+        },
+        "data_description": {
+          "update_state": "Glättet zusätzlich den gespeicherten state-Wert, damit künftige Scans denselben Spike nicht erneut melden."
         }
       },
       "backups": {

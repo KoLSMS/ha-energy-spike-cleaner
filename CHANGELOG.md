@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.4
+
+- Aligned `README.md` entity IDs (`negative_jump_selected`, `negative_jump_repair`) and controls screenshot with v1.5.3+ for Marketplace display.
+
 ## 1.5.3
 
 - Renamed the negative-jump dropdown and its repair button so the dropdown always sorts directly **above** its button in Home Assistant's alphabetical Controls card (and nothing gets truncated).

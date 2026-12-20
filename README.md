@@ -63,9 +63,11 @@ Home Assistant's built-in *Developer Tools → Statistics* UI only lets you edit
 
 ## Installation
 
-### HACS / Home Assistant Marketplace
+### HACS / Home Assistant Marketplace (Custom Repository)
 
-1. Open *HACS → Custom repositories* (or Marketplace once listed) and add `https://github.com/KoLSMS/ha-energy-spike-cleaner` as **Integration**.
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=KoLSMS&repository=ha-energy-spike-cleaner&category=integration)
+
+1. Click the button above (or open *HACS → Custom repositories* and add `https://github.com/KoLSMS/ha-energy-spike-cleaner` as **Integration**).
 2. Download **Energy Spike & Anomaly Cleaner**.
 3. Restart Home Assistant.
 
@@ -74,6 +76,8 @@ Home Assistant's built-in *Developer Tools → Statistics* UI only lets you edit
 Copy `custom_components/energy_spike_cleaner` to `/config/custom_components/` and restart Home Assistant.
 
 ## Configuration
+
+[![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=energy_spike_cleaner)
 
 *Settings → Devices & services → Add integration → Energy Spike & Anomaly Cleaner*
 

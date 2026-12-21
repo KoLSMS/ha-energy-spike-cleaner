@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.5
+
+- Replaced README screenshots with authentic Home Assistant light-theme UI renders (`options-menu-real-v155.png`, `scan-notification-real-v155.png`, `device-controls-real-v155.png`).
+
 ## 1.5.4
 
 - Aligned `README.md` entity IDs (`negative_jump_selected`, `negative_jump_repair`) and controls screenshot with v1.5.3+ for Marketplace display.

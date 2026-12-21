@@ -55,9 +55,9 @@ Home Assistant's built-in *Developer Tools → Statistics* UI only lets you edit
     <td align="center"><strong>3. Device &amp; controls</strong></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/options-menu-v15.png" alt="Configure menu" width="260" /></td>
-    <td><img src="docs/screenshots/scan-notification-v15.png" alt="Sidebar scan preview notification" width="260" /></td>
-    <td><img src="docs/screenshots/device-controls-v153.png" alt="Device controls and diagnostics" width="260" /></td>
+    <td><img src="docs/screenshots/options-menu-real-v155.png" alt="Configure menu" width="260" /></td>
+    <td><img src="docs/screenshots/scan-notification-real-v155.png" alt="Sidebar scan preview notification" width="260" /></td>
+    <td><img src="docs/screenshots/device-controls-real-v155.png" alt="Device controls and diagnostics" width="260" /></td>
   </tr>
 </table>
 

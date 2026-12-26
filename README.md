@@ -15,6 +15,10 @@
   Detect, preview, repair, and undo spikes, zero-drops, and negative jumps in Home Assistant <strong>Long-Term Statistics</strong> (<code>statistics</code> &amp; <code>statistics_short_term</code>) — unit-agnostic for electricity, gas, water, and any other cumulative <code>has_sum</code> sensor.
 </p>
 
+<p align="center">
+  <a href="https://kolsms.info/projekte/ha-energy-spike-cleaner.html">Project website</a>
+</p>
+
 > [!NOTE]
 > **Inspiration & Special Thanks:**  
 > Just like [Energy Base Fee](https://github.com/KoLSMS/ha-energy-base-fee) and [Energy Cost Backfill & Fix](https://github.com/KoLSMS/ha-energy-cost-backfill), this integration was inspired by [simon42](https://www.youtube.com/@simon42). Watching his Home Assistant videos over the years sparked the motivation to build clean, UI-based solutions for the Energy Dashboard — first for historic kWh/m³ costs, then for fixed base fees, and now for cleaning broken Long-Term Statistics as well. Thank you for all the incredible Home Assistant content!

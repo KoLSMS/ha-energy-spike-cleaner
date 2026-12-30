@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.0-beta.2 (HA 2027.1 Beta compatibility)
+
+- Also extracts directional battery statistics (`stat_energy_from_grid`, `stat_energy_from_solar`, `stat_energy_to_home`, `stat_energy_to_grid`; excluding `stat_soc`) in the **v1** schema (`type: "battery"` on HA 2026.12+).
+
 ## 1.6.0-beta.1 (HA 2027.1 Beta compatibility)
 
 - Added dual-schema support in `energy_sources.py` for both Home Assistant `v1` (`<= 2026.12`: `energy_sources`, `device_consumption*` including `device_consumption_gas`) and `v2` (`>= 2027.1`: `sources` with `resource`, flat `meter`/`production`, directional `storage`/battery stats excluding `stat_soc`, and `devices`).

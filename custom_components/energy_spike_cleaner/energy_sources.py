@@ -18,20 +18,20 @@ from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
 
-# v2 battery (`resource: "electricity", type: "storage"`) directional fields
-_V2_BATTERY_CHARGE_KEYS: tuple[str, ...] = (
+# Battery directional fields (used in v1 `type: "battery"` on HA 2026.12+ and v2 `storage` on HA 2027.1+)
+_BATTERY_CHARGE_KEYS: tuple[str, ...] = (
     "stat_energy_to",
     "stat_energy_from_grid",
     "stat_energy_from_solar",
 )
-_V2_BATTERY_DISCHARGE_KEYS: tuple[str, ...] = (
+_BATTERY_DISCHARGE_KEYS: tuple[str, ...] = (
     "stat_energy_from",
     "stat_energy_to_home",
     "stat_energy_to_grid",
 )
-_V2_BATTERY_STAT_KEYS: tuple[str, ...] = (
-    *_V2_BATTERY_CHARGE_KEYS,
-    *_V2_BATTERY_DISCHARGE_KEYS,
+_BATTERY_STAT_KEYS: tuple[str, ...] = (
+    *_BATTERY_CHARGE_KEYS,
+    *_BATTERY_DISCHARGE_KEYS,
 )
 
 # Resources intentionally ignored until verified live on HA 2027.1 Beta
@@ -60,6 +60,10 @@ def _extract_v1_sources(sources: list[dict[str, Any]], found: set[str]) -> None:
             for flow in source.get("flow_to") or []:
                 if isinstance(flow, dict):
                     _add_if_present(found, flow.get("stat_energy_to"))
+        elif source_type == "battery":
+            # Directional battery statistics in HA 2026.12+ (deliberately excludes `stat_soc`)
+            for key in _BATTERY_STAT_KEYS:
+                _add_if_present(found, source.get(key))
         else:
             _add_if_present(found, source.get("stat_energy_from"))
             _add_if_present(found, source.get("stat_energy_to"))
@@ -81,7 +85,7 @@ def _extract_v2_sources(sources: list[dict[str, Any]], found: set[str]) -> None:
 
         if resource == "electricity" and source_type == "storage":
             # Directional battery statistics (deliberately excludes `stat_soc`)
-            for key in _V2_BATTERY_STAT_KEYS:
+            for key in _BATTERY_STAT_KEYS:
                 _add_if_present(found, source.get(key))
             continue
 

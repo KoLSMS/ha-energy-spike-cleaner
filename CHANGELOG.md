@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0-beta.1 (HA 2027.1 Beta compatibility)
+
+- Added dual-schema support in `energy_sources.py` for both Home Assistant `v1` (`<= 2026.12`: `energy_sources`, `device_consumption*` including `device_consumption_gas`) and `v2` (`>= 2027.1`: `sources` with `resource`, flat `meter`/`production`, directional `storage`/battery stats excluding `stat_soc`, and `devices`).
+- Deliberately ignores `resource: "heat"`, `resource: "electricity", type: "home"`, and `fixed_costs` until live-tested on HA 2027.1 Beta.
+- Added unit tests in `tests/test_energy_sources.py` covering both schemas.
+- Updated CI workflows to Python `3.14`, added HA version logging and a non-blocking `Unit tests (HA Beta / pre-release)` job, and added `concurrency:` to `release.yml`.
+
 ## 1.5.5
 
 - Replaced README screenshots with authentic Home Assistant light-theme UI renders (`options-menu-real-v155.png`, `scan-notification-real-v155.png`, `device-controls-real-v155.png`).

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0-beta.3 (HA 2027.1 Beta compatibility)
+
+- Added **heat / district heating** (`resource: "heat"`) support in `energy_sources.py` for both v2 `sources` (`meter`) and `devices` (`stat_consumption`). `resource: "electricity", type: "home"` and `fixed_costs` remain ignored.
+- Added end-to-end `fix` and `undo` flow tests in `tests/test_services_flow.py` (`dry_run`, backup-before-write & abort-on-backup-failure, `update_state`, `anomaly_types` filter, `sensor_overrides`, LIFO overlap warning, `reverted_at`, double-undo warning, `delete_after_undo`).
+- Added realistic detector edge-case tests in `tests/test_detector.py` (washing machine cycle after standby, EV charger pause/resume across gap, switching jitter vs. `epsilon`).
+
 ## 1.6.0-beta.2 (HA 2027.1 Beta compatibility)
 
 - Also extracts directional battery statistics (`stat_energy_from_grid`, `stat_energy_from_solar`, `stat_energy_to_home`, `stat_energy_to_grid`; excluding `stat_soc`) in the **v1** schema (`type: "battery"` on HA 2026.12+).

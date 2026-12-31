@@ -128,3 +128,68 @@ def test_outlier_respects_min_abs_delta_floor() -> None:
         unit_of_measurement="kWh",
     )
     assert anomalies == []
+
+
+def test_washing_machine_cycle_after_standby_respects_min_abs_delta() -> None:
+    """Normal washing cycle peaks stay quiet when below outlier_min_abs_delta."""
+    deltas = [0.02, 0.01, 0.02, 0.01] * 8 + [0.9, 0.6] + [0.02] * 4
+    points = _hourly_series(deltas)
+    anomalies = detect_anomalies(
+        "sensor.washing_machine_energy",
+        points,
+        DetectionConfig(
+            outlier_enabled=True,
+            outlier_factor=10.0,
+            outlier_min_samples=20,
+            outlier_min_abs_delta=1.0,
+        ),
+        unit_of_measurement="kWh",
+    )
+    assert anomalies == []
+
+
+def test_wallbox_pause_and_resume_stays_below_override_threshold() -> None:
+    """EV charger resuming after a multi-hour gap with valid charge rate is not flagged."""
+    start_ts = 1_760_000_000.0
+    points = [
+        StatPoint(start_ts=start_ts, state=50.0, sum=50.0),
+        StatPoint(start_ts=start_ts + 3600.0, state=50.0, sum=50.0),
+        # 3-hour charging session after unavailable gap: 33 kWh => 11 kWh/h (< 22 kWh/h)
+        StatPoint(start_ts=start_ts + 4 * 3600.0, state=83.0, sum=83.0),
+    ]
+    anomalies = detect_anomalies(
+        "sensor.ev_charger_energy",
+        points,
+        DetectionConfig(
+            max_delta_per_hour=22.0,
+            outlier_enabled=False,
+            scale_for_gaps=True,
+        ),
+        unit_of_measurement="kWh",
+    )
+    assert anomalies == []
+
+
+def test_switching_glitch_negative_jitter_detected_only_above_epsilon() -> None:
+    """Tiny switching jitter <= epsilon is ignored; larger drops are flagged."""
+    points_tiny = _hourly_series([0.5, 0.5, -0.0005, 0.5])
+    assert (
+        detect_anomalies(
+            "sensor.smart_plug",
+            points_tiny,
+            DetectionConfig(outlier_enabled=False, epsilon=0.001),
+            unit_of_measurement="kWh",
+        )
+        == []
+    )
+
+    points_drop = _hourly_series([0.5, 0.5, -0.05, 0.5])
+    found = detect_anomalies(
+        "sensor.smart_plug",
+        points_drop,
+        DetectionConfig(outlier_enabled=False, epsilon=0.001),
+        unit_of_measurement="kWh",
+    )
+    assert len(found) == 1
+    assert found[0].anomaly_type == ANOMALY_NEGATIVE_JUMP
+    assert found[0].delta_sum == -0.05

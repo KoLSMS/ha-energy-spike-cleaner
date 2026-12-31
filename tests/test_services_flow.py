@@ -1,0 +1,267 @@
+"""End-to-end tests for fix/undo service flows using lightweight recorder fakes."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from homeassistant.exceptions import ServiceValidationError
+
+from custom_components.energy_spike_cleaner import services as svc
+from custom_components.energy_spike_cleaner.backup import list_backups, load_backup
+from custom_components.energy_spike_cleaner.const import (
+    ANOMALY_NEGATIVE_JUMP,
+    ANOMALY_THRESHOLD,
+    ATTR_ANOMALY_TYPES,
+    ATTR_DRY_RUN,
+    ATTR_STATISTIC_IDS,
+    ATTR_UPDATE_STATE,
+    CONF_OUTLIER_ENABLED,
+    CONF_SENSOR_OVERRIDES,
+    DOMAIN,
+)
+from custom_components.energy_spike_cleaner.models import StatPoint
+from custom_components.energy_spike_cleaner.recorder_io import StatisticSeries
+
+
+class _FakeConfigEntries:
+    def __init__(self, options: dict[str, Any] | None = None) -> None:
+        self._entry = SimpleNamespace(data={}, options=options or {})
+
+    def async_entries(self, domain: str) -> list[Any]:
+        return [self._entry] if domain == DOMAIN else []
+
+
+class _FakeHass:
+    """Minimal HomeAssistant stand-in for testing service helpers without pytest-asyncio."""
+
+    def __init__(self, options: dict[str, Any] | None = None) -> None:
+        self.data: dict[str, Any] = {}
+        self.config = SimpleNamespace(language="en")
+        self.config_entries = _FakeConfigEntries(options)
+
+    async def async_add_executor_job(self, target, *args):
+        return target(*args)
+
+
+def _sample_series(base_ts: float = 1_760_000_000.0) -> dict[str, StatisticSeries]:
+    return {
+        "sensor.plug": StatisticSeries(
+            statistic_id="sensor.plug",
+            unit_of_measurement="kWh",
+            has_sum=True,
+            points=[
+                StatPoint(start_ts=base_ts, state=10.0, sum=10.0),
+                StatPoint(start_ts=base_ts + 3600.0, state=1010.0, sum=1010.0),
+                StatPoint(start_ts=base_ts + 7200.0, state=1011.0, sum=1011.0),
+                StatPoint(start_ts=base_ts + 10800.0, state=1010.5, sum=1010.5),
+            ],
+        )
+    }
+
+
+def _patch_recorder(
+    monkeypatch: pytest.MonkeyPatch,
+    series_map: dict[str, StatisticSeries],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    sum_calls: list[dict[str, Any]] = []
+    state_calls: list[dict[str, Any]] = []
+
+    async def _fake_list_sum(_hass):
+        return {sid: s.unit_of_measurement for sid, s in series_map.items()}
+
+    async def _fake_load(_hass, statistic_ids, **_kwargs):
+        return {sid: series_map[sid] for sid in statistic_ids if sid in series_map}
+
+    def _fake_adjust(_hass, **kwargs):
+        sum_calls.append(kwargs)
+
+    async def _fake_update_state(_hass, **kwargs):
+        state_calls.append(kwargs)
+        return 1
+
+    monkeypatch.setattr(svc, "async_list_sum_statistics", _fake_list_sum)
+    monkeypatch.setattr(svc, "async_load_statistics_series", _fake_load)
+    monkeypatch.setattr(svc, "apply_sum_adjustment", _fake_adjust)
+    monkeypatch.setattr(svc, "async_update_statistic_state", _fake_update_state)
+    monkeypatch.setattr(svc, "async_dispatcher_send", lambda *_args, **_kwargs: None)
+    return sum_calls, state_calls
+
+
+def test_fix_dry_run_makes_no_writes_or_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    sum_calls, state_calls = _patch_recorder(monkeypatch, _sample_series())
+
+    result = asyncio.run(
+        svc._execute_fix_internal(
+            hass,
+            tmp_path,
+            {
+                ATTR_STATISTIC_IDS: ["sensor.plug"],
+                ATTR_DRY_RUN: True,
+                ATTR_UPDATE_STATE: True,
+            },
+        )
+    )
+
+    assert result["applied"] is False
+    assert result["dry_run"] is True
+    assert result["backup_id"] is None
+    assert result["summary"]["change_count"] == 2
+    assert sum_calls == []
+    assert state_calls == []
+    assert list_backups(tmp_path) == []
+
+
+def test_fix_apply_creates_backup_first_and_respects_update_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    sum_calls, state_calls = _patch_recorder(monkeypatch, _sample_series())
+
+    result = asyncio.run(
+        svc._execute_fix_internal(
+            hass,
+            tmp_path,
+            {
+                ATTR_STATISTIC_IDS: ["sensor.plug"],
+                ATTR_DRY_RUN: False,
+                ATTR_UPDATE_STATE: False,
+                ATTR_ANOMALY_TYPES: [ANOMALY_NEGATIVE_JUMP],
+            },
+        )
+    )
+
+    assert result["applied"] is True
+    assert result["backup_id"] is not None
+    assert len(sum_calls) == 1
+    assert sum_calls[0]["adjustment"] == 0.5
+    assert state_calls == []  # update_state=False
+
+    backup = load_backup(tmp_path, result["backup_id"])
+    assert len(backup.entries) == 1
+    assert backup.entries[0].state_updated is False
+
+
+def test_fix_aborts_without_db_mutation_when_backup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    sum_calls, state_calls = _patch_recorder(monkeypatch, _sample_series())
+
+    def _boom(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(svc, "create_backup", _boom)
+
+    with pytest.raises(ServiceValidationError, match="Backup failed"):
+        asyncio.run(
+            svc._execute_fix_internal(
+                hass,
+                tmp_path,
+                {
+                    ATTR_STATISTIC_IDS: ["sensor.plug"],
+                    ATTR_DRY_RUN: False,
+                    ATTR_UPDATE_STATE: True,
+                },
+            )
+        )
+
+    assert sum_calls == []
+    assert state_calls == []
+
+
+def test_undo_lifo_warning_reverted_at_double_undo_and_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    sum_calls, state_calls = _patch_recorder(monkeypatch, _sample_series())
+
+    first = asyncio.run(
+        svc._execute_fix_internal(
+            hass,
+            tmp_path,
+            {
+                ATTR_STATISTIC_IDS: ["sensor.plug"],
+                ATTR_DRY_RUN: False,
+                ATTR_UPDATE_STATE: True,
+                ATTR_ANOMALY_TYPES: [ANOMALY_THRESHOLD],
+            },
+        )
+    )
+    second = asyncio.run(
+        svc._execute_fix_internal(
+            hass,
+            tmp_path,
+            {
+                ATTR_STATISTIC_IDS: ["sensor.plug"],
+                ATTR_DRY_RUN: False,
+                ATTR_UPDATE_STATE: True,
+                ATTR_ANOMALY_TYPES: [ANOMALY_NEGATIVE_JUMP],
+            },
+        )
+    )
+    assert first["applied"] is True
+    assert second["applied"] is True
+    assert len(state_calls) == 2
+
+    # Dry-run undo of first backup must warn about newer active backup (LIFO)
+    preview = asyncio.run(
+        svc._execute_undo_internal(
+            hass, tmp_path, backup_id=first["backup_id"], dry_run=True
+        )
+    )
+    assert preview["restored"] is False
+    assert any("LIFO" in w for w in preview["warnings"])
+
+    # Real undo of second backup marks reverted_at and restores state
+    sum_calls.clear()
+    state_calls.clear()
+    undone_second = asyncio.run(
+        svc._execute_undo_internal(
+            hass, tmp_path, backup_id=second["backup_id"], dry_run=False
+        )
+    )
+    assert undone_second["restored"] is True
+    assert undone_second["reverted_at"] is not None
+    assert undone_second["deleted"] is False
+    assert sum_calls[0]["adjustment"] == -0.5
+    assert state_calls[0]["new_state"] == 1010.5
+
+    # Double undo warns that it was already reverted
+    double_preview = asyncio.run(
+        svc._execute_undo_internal(
+            hass, tmp_path, backup_id=second["backup_id"], dry_run=True
+        )
+    )
+    assert double_preview["already_reverted"] is True
+    assert any("already reverted" in w for w in double_preview["warnings"])
+
+    # Undoing first backup now has no active LIFO overlap; delete_after_undo removes file
+    undone_first = asyncio.run(
+        svc._execute_undo_internal(
+            hass,
+            tmp_path,
+            backup_id=first["backup_id"],
+            dry_run=False,
+            delete_after_undo=True,
+        )
+    )
+    assert undone_first["restored"] is True
+    assert undone_first["deleted"] is True
+    assert not any("LIFO" in w for w in undone_first["warnings"])
+    assert [r.backup_id for r in list_backups(tmp_path)] == [second["backup_id"]]

@@ -34,9 +34,10 @@ _BATTERY_STAT_KEYS: tuple[str, ...] = (
     *_BATTERY_DISCHARGE_KEYS,
 )
 
-# Resources intentionally ignored until verified live on HA 2027.1 Beta
-_IGNORED_RESOURCES: frozenset[str] = frozenset({"heat"})
-_ALLOWED_DEVICE_RESOURCES: frozenset[str] = frozenset({"electricity", "gas", "water"})
+# Allowed resources for v2 sources and devices (includes heat/district heating on HA 2027.1+)
+_ALLOWED_RESOURCES: frozenset[str] = frozenset(
+    {"electricity", "gas", "water", "heat"}
+)
 
 
 def _add_if_present(found: set[str], value: Any) -> None:
@@ -77,9 +78,7 @@ def _extract_v2_sources(sources: list[dict[str, Any]], found: set[str]) -> None:
         resource = source.get("resource")
         source_type = source.get("type")
 
-        # Deliberately skip heat and electricity/home until live-tested on HA 2027.1 Beta
-        if resource in _IGNORED_RESOURCES:
-            continue
+        # Deliberately skip electricity/home aggregate entries
         if resource == "electricity" and source_type == "home":
             continue
 
@@ -89,8 +88,8 @@ def _extract_v2_sources(sources: list[dict[str, Any]], found: set[str]) -> None:
                 _add_if_present(found, source.get(key))
             continue
 
-        # meter (electricity, gas, water) and production (electricity)
-        if resource in _ALLOWED_DEVICE_RESOURCES:
+        # meter (electricity, gas, water, heat) and production (electricity)
+        if resource in _ALLOWED_RESOURCES:
             _add_if_present(found, source.get("stat_energy_from"))
             _add_if_present(found, source.get("stat_energy_to"))
 
@@ -113,9 +112,7 @@ def _extract_v2_devices(devices: list[dict[str, Any]], found: set[str]) -> None:
         if not isinstance(device, dict):
             continue
         resource = device.get("resource")
-        if resource in _IGNORED_RESOURCES:
-            continue
-        if resource in _ALLOWED_DEVICE_RESOURCES:
+        if resource in _ALLOWED_RESOURCES:
             _add_if_present(found, device.get("stat_consumption"))
 
 

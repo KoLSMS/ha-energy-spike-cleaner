@@ -73,7 +73,7 @@ def test_v1_schema_flat_grid() -> None:
     ]
 
 
-def test_v2_schema_flat_meter_battery_directions_and_ignores_heat_home() -> None:
+def test_v2_schema_flat_meter_battery_heat_and_ignores_home() -> None:
     v2_prefs = {
         "sources": [
             {
@@ -111,12 +111,12 @@ def test_v2_schema_flat_meter_battery_directions_and_ignores_heat_home() -> None
                 "type": "meter",
                 "stat_energy_from": "sensor.water_total",
             },
-            # Intentionally ignored until verified on HA 2027.1 Beta
             {
                 "resource": "heat",
                 "type": "meter",
                 "stat_energy_from": "sensor.heat_meter",
             },
+            # Intentionally ignored: aggregate electricity/home entry
             {
                 "resource": "electricity",
                 "type": "home",
@@ -152,6 +152,8 @@ def test_v2_schema_flat_meter_battery_directions_and_ignores_heat_home() -> None
         "sensor.gas_total",
         "sensor.grid_in",
         "sensor.grid_out",
+        "sensor.heat_meter",
+        "sensor.heat_pump_thermal",
         "sensor.heating_gas",
         "sensor.pv_yield",
         "sensor.water_total",

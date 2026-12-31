@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  Detect, preview, repair, and undo spikes, zero-drops, and negative jumps in Home Assistant <strong>Long-Term Statistics</strong> (<code>statistics</code> &amp; <code>statistics_short_term</code>) — unit-agnostic for electricity, gas, water, and any other cumulative <code>has_sum</code> sensor.
+  Detect, preview, repair, and undo spikes, zero-drops, and negative jumps in Home Assistant <strong>Long-Term Statistics</strong> (<code>statistics</code> &amp; <code>statistics_short_term</code>) — unit-agnostic for electricity, gas, water, heat, and any other cumulative <code>has_sum</code> sensor.
 </p>
 
 > [!NOTE]
@@ -25,7 +25,7 @@ When a smart plug or meter briefly drops to `0` or reports a phantom peak (for e
 
 Home Assistant's built-in *Developer Tools → Statistics* UI only lets you edit **one hourly point at a time**. **Energy Spike & Anomaly Cleaner** closes this gap:
 
-- **Batch scanning** across explicit `statistic_ids` or automatically across every sensor configured in your **Energy Dashboard**.
+- **Batch scanning** across explicit `statistic_ids` or automatically across every sensor configured in your **Energy Dashboard** — supports both the `v1` (`<= 2026.12`) and `v2` (`>= 2027.1`) schemas, including electricity, gas, water, heat, and directional battery statistics (while skipping `stat_soc`, `electricity`/`home`, and `fixed_costs`).
 - **Unit-agnostic:** Works on any cumulative `has_sum` statistic (`kWh`, `Wh`, `m³`, `L`, …) in its native unit from `statistics_meta`.
 - **Dry-run by default:** Both `fix` and `undo` default to `dry_run: true`, returning exact timestamps, old values, deltas, and proposed adjustments before anything is written.
 - **Atomic JSON backups & undo:** Every write creates an atomic snapshot under `/config/.storage/energy_spike_cleaner/backups/` first (automatically included in Home Assistant backups). If the backup fails, the database is untouched.

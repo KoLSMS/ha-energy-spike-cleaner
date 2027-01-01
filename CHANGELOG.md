@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.0-beta.4 (HA 2027.1 Beta compatibility)
+
+- Added per-entry progress flags (`sum_applied`, `state_applied`, `reverted`) in `BackupEntry` (backwards-compatible with older snapshots).
+- Hardened `fix` and `undo` against partial failures: progress is persisted atomically on error so subsequent `undo`/retry only reverts entries that were actually applied and never double-inverts.
+- Blocked accidental double `undo` (`dry_run=False`) on already-reverted backups with `ServiceValidationError`.
+- Added `async_wait_recorder(hass)` (`async_block_till_done`) after `fix` and `undo` so recorder queue tasks finish before returning success.
+- Cleared `DATA_LAST_SCAN_ANOMALIES` cache after successful `async_apply_dashboard_fix`.
+- Added regression tests covering partial `fix` failure, partial `undo` failure + retry, and blocked double `undo`.
+
 ## 1.6.0-beta.3 (HA 2027.1 Beta compatibility)
 
 - Added **heat / district heating** (`resource: "heat"`) support in `energy_sources.py` for both v2 `sources` (`meter`) and `devices` (`stat_consumption`). `resource: "electricity", type: "home"` and `fixed_costs` remain ignored.

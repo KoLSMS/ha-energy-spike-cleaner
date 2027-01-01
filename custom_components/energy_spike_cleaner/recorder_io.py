@@ -140,8 +140,9 @@ def apply_sum_adjustment(
 ) -> None:
     """Propagate a cumulative sum adjustment via Home Assistant's recorder API.
 
-    Note: `async_adjust_statistics` is synchronous-friendly (schedules into recorder)
+    Note: `async_adjust_statistics` queues an `AdjustStatisticsTask` into the recorder
     and updates both `statistics` and `statistics_short_term` DB-agnostically.
+    Call `await async_wait_recorder(hass)` afterwards to ensure the task completed.
     """
     start_dt = datetime.fromtimestamp(start_ts, tz=timezone.utc)
     get_instance(hass).async_adjust_statistics(
@@ -150,6 +151,14 @@ def apply_sum_adjustment(
         sum_adjustment=adjustment,
         adjustment_unit=unit_of_measurement,
     )
+
+
+async def async_wait_recorder(hass: HomeAssistant) -> None:
+    """Wait until queued recorder tasks (including sum adjustments) have finished."""
+    instance = get_instance(hass)
+    wait_fn = getattr(instance, "async_block_till_done", None)
+    if callable(wait_fn):
+        await wait_fn()
 
 
 async def async_update_statistic_state(

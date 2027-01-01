@@ -107,22 +107,33 @@ def find_newer_overlapping_backups(
     return overlapping
 
 
+def update_backup_record(backup_dir: Path, record: BackupRecord) -> BackupRecord:
+    """Atomically overwrite an existing backup record with updated progress flags."""
+    if "/" in record.backup_id or "\\" in record.backup_id or ".." in record.backup_id:
+        raise ValueError(f"Invalid backup_id: {record.backup_id}")
+    _atomic_write_json(backup_dir / f"{record.backup_id}.json", record.to_dict())
+    return record
+
+
 def mark_backup_reverted(
     backup_dir: Path,
     backup_id: str,
     *,
     now: datetime | None = None,
 ) -> BackupRecord:
-    """Persist `reverted_at` on a backup snapshot atomically after a successful undo."""
+    """Persist `reverted_at` and per-entry `reverted=True` atomically after undo."""
     record = load_backup(backup_dir, backup_id)
     reverted_dt = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    updated_entries = [
+        BackupEntry(**{**entry.__dict__, "reverted": True}) for entry in record.entries
+    ]
     updated = BackupRecord(
         schema_version=record.schema_version,
         backup_id=record.backup_id,
         created_at=record.created_at,
         strategy=record.strategy,
         update_state=record.update_state,
-        entries=record.entries,
+        entries=updated_entries,
         reverted_at=reverted_dt.isoformat(),
     )
     _atomic_write_json(backup_dir / f"{record.backup_id}.json", updated.to_dict())

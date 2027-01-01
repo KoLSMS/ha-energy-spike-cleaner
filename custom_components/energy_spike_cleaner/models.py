@@ -105,12 +105,16 @@ class BackupEntry:
     old_sum: float | None
     applied_adjustment: float
     state_updated: bool
+    sum_applied: bool = True
+    state_applied: bool = True
+    reverted: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> BackupEntry:
+        state_updated = bool(data.get("state_updated", False))
         return cls(
             statistic_id=str(data["statistic_id"]),
             table=str(data["table"]),
@@ -120,7 +124,11 @@ class BackupEntry:
             new_state=float(data["new_state"]) if data.get("new_state") is not None else None,
             old_sum=float(data["old_sum"]) if data.get("old_sum") is not None else None,
             applied_adjustment=float(data["applied_adjustment"]),
-            state_updated=bool(data.get("state_updated", False)),
+            state_updated=state_updated,
+            # Backwards-compatible defaults for snapshots created before v1.6.0-beta.4
+            sum_applied=bool(data.get("sum_applied", True)),
+            state_applied=bool(data.get("state_applied", state_updated)),
+            reverted=bool(data.get("reverted", False)),
         )
 
 

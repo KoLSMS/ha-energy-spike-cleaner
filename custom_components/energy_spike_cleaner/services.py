@@ -27,6 +27,7 @@ from .backup import (
     load_backup,
     mark_backup_reverted,
     prune_backups,
+    update_backup_record,
 )
 from .const import (
     ANOMALY_NEGATIVE_JUMP,
@@ -100,13 +101,14 @@ from .const import (
 )
 from .detector import detect_anomalies
 from .energy_sources import async_get_energy_dashboard_statistic_ids
-from .models import Anomaly, BackupEntry, DetectionConfig, PlannedChange
+from .models import Anomaly, BackupEntry, BackupRecord, DetectionConfig, PlannedChange
 from .planner import build_fix_plan
 from .recorder_io import (
     apply_sum_adjustment,
     async_list_sum_statistics,
     async_load_statistics_series,
     async_update_statistic_state,
+    async_wait_recorder,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -580,6 +582,9 @@ async def _execute_fix_internal(
             old_sum=c.old_sum,
             applied_adjustment=c.adjustment,
             state_updated=bool(update_state and c.new_state is not None),
+            sum_applied=False,
+            state_applied=False,
+            reverted=False,
         )
         for c in plan
     ]
@@ -597,27 +602,73 @@ async def _execute_fix_internal(
             f"Backup failed; database was not modified: {err}"
         ) from err
 
-    for change in plan:
-        if abs(change.adjustment) > 0:
-            apply_sum_adjustment(
-                hass,
-                statistic_id=change.statistic_id,
-                start_ts=change.start_ts,
-                adjustment=change.adjustment,
-                unit_of_measurement=change.unit_of_measurement,
-            )
-        if update_state and change.new_state is not None:
-            updated_rows = await async_update_statistic_state(
-                hass,
-                statistic_id=change.statistic_id,
-                start_ts=change.start_ts,
-                new_state=change.new_state,
-                table=change.table,
-            )
-            if updated_rows == 0:
-                warnings.append(
-                    f"State row not found for {change.statistic_id} at {change.local_time}."
+    applied_entries = list(backup_entries)
+    try:
+        for idx, change in enumerate(plan):
+            entry = applied_entries[idx]
+            sum_applied = False
+            state_applied = False
+            if abs(change.adjustment) > 0:
+                apply_sum_adjustment(
+                    hass,
+                    statistic_id=change.statistic_id,
+                    start_ts=change.start_ts,
+                    adjustment=change.adjustment,
+                    unit_of_measurement=change.unit_of_measurement,
                 )
+                sum_applied = True
+            if update_state and change.new_state is not None:
+                updated_rows = await async_update_statistic_state(
+                    hass,
+                    statistic_id=change.statistic_id,
+                    start_ts=change.start_ts,
+                    new_state=change.new_state,
+                    table=change.table,
+                )
+                state_applied = updated_rows > 0
+                if updated_rows == 0:
+                    warnings.append(
+                        f"State row not found for {change.statistic_id} at {change.local_time}."
+                    )
+            applied_entries[idx] = BackupEntry(
+                **{
+                    **entry.__dict__,
+                    "sum_applied": sum_applied,
+                    "state_applied": state_applied,
+                }
+            )
+        await async_wait_recorder(hass)
+    except Exception as err:
+        # Persist exact partial progress so undo ONLY reverts entries actually applied
+        partial_record = BackupRecord(
+            schema_version=backup_record.schema_version,
+            backup_id=backup_record.backup_id,
+            created_at=backup_record.created_at,
+            strategy=backup_record.strategy,
+            update_state=backup_record.update_state,
+            entries=applied_entries,
+            reverted_at=None,
+        )
+        await hass.async_add_executor_job(
+            update_backup_record, backup_dir, partial_record
+        )
+        await hass.async_add_executor_job(_update_backup_state, hass, backup_dir)
+        async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
+        raise ServiceValidationError(
+            f"Repair failed partway through (backup_id='{backup_record.backup_id}' "
+            f"records exact applied entries for safe undo): {err}"
+        ) from err
+
+    final_record = BackupRecord(
+        schema_version=backup_record.schema_version,
+        backup_id=backup_record.backup_id,
+        created_at=backup_record.created_at,
+        strategy=backup_record.strategy,
+        update_state=backup_record.update_state,
+        entries=applied_entries,
+        reverted_at=None,
+    )
+    await hass.async_add_executor_job(update_backup_record, backup_dir, final_record)
 
     max_count = int(
         settings.get(CONF_BACKUP_RETENTION_COUNT, DEFAULT_BACKUP_RETENTION_COUNT)
@@ -681,8 +732,16 @@ async def _execute_undo_internal(
             "table": e.table,
             "start_ts": e.start_ts,
             "local_time": _format_local(e.start_ts),
-            "revert_adjustment": round(-e.applied_adjustment, 6),
-            "restore_state": e.old_state if e.state_updated else None,
+            "revert_adjustment": (
+                round(-e.applied_adjustment, 6)
+                if e.sum_applied and not e.reverted
+                else 0.0
+            ),
+            "restore_state": (
+                e.old_state
+                if e.state_applied and e.state_updated and not e.reverted
+                else None
+            ),
         }
         for e in record.entries
     ]
@@ -698,23 +757,55 @@ async def _execute_undo_internal(
             "warnings": warnings,
         }
 
-    for entry in record.entries:
-        if abs(entry.applied_adjustment) > 0:
-            apply_sum_adjustment(
-                hass,
-                statistic_id=entry.statistic_id,
-                start_ts=entry.start_ts,
-                adjustment=-entry.applied_adjustment,
-                unit_of_measurement=entry.unit_of_measurement,
-            )
-        if entry.state_updated and entry.old_state is not None:
-            await async_update_statistic_state(
-                hass,
-                statistic_id=entry.statistic_id,
-                start_ts=entry.start_ts,
-                new_state=entry.old_state,
-                table=entry.table,
-            )
+    # Block accidental double undo that would invert database sums a second time
+    if record.is_reverted:
+        raise ServiceValidationError(
+            f"Backup '{backup_id}' was already reverted at {record.reverted_at}."
+        )
+
+    progress_entries = list(record.entries)
+    try:
+        for idx, entry in enumerate(progress_entries):
+            if entry.reverted:
+                continue
+            if entry.sum_applied and abs(entry.applied_adjustment) > 0:
+                apply_sum_adjustment(
+                    hass,
+                    statistic_id=entry.statistic_id,
+                    start_ts=entry.start_ts,
+                    adjustment=-entry.applied_adjustment,
+                    unit_of_measurement=entry.unit_of_measurement,
+                )
+            if entry.state_applied and entry.state_updated and entry.old_state is not None:
+                await async_update_statistic_state(
+                    hass,
+                    statistic_id=entry.statistic_id,
+                    start_ts=entry.start_ts,
+                    new_state=entry.old_state,
+                    table=entry.table,
+                )
+            progress_entries[idx] = BackupEntry(**{**entry.__dict__, "reverted": True})
+        await async_wait_recorder(hass)
+    except Exception as err:
+        # Persist partial undo progress so a retry never double-inverts entries
+        partial_record = BackupRecord(
+            schema_version=record.schema_version,
+            backup_id=record.backup_id,
+            created_at=record.created_at,
+            strategy=record.strategy,
+            update_state=record.update_state,
+            entries=progress_entries,
+            reverted_at=record.reverted_at,
+        )
+        await hass.async_add_executor_job(
+            update_backup_record, backup_dir, partial_record
+        )
+        await hass.async_add_executor_job(_update_backup_state, hass, backup_dir)
+        async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
+        raise ServiceValidationError(
+            f"Undo failed partway through for backup '{backup_id}' "
+            f"(progress saved; retry will skip already-reverted entries): {err}"
+        ) from err
 
     deleted = False
     reverted_at: str | None = None
@@ -908,6 +999,8 @@ async def async_apply_dashboard_fix(hass: HomeAssistant) -> dict[str, Any]:
     result = await _execute_fix_internal(hass, backup_dir, {"dry_run": False})
     de = _is_de(hass)
     if result["applied"]:
+        hass.data.setdefault(DOMAIN, {})[DATA_LAST_SCAN_ANOMALIES] = []
+        async_dispatcher_send(hass, SIGNAL_STATE_UPDATED)
         summary = result["summary"]
         title = (
             "Energy Spike Cleaner: Reparatur angewendet"

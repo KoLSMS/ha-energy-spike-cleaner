@@ -242,7 +242,7 @@ def test_undo_lifo_warning_reverted_at_double_undo_and_delete(
     assert sum_calls[0]["adjustment"] == -0.5
     assert state_calls[0]["new_state"] == 1010.5
 
-    # Double undo warns that it was already reverted
+    # Double undo (dry_run=True) warns that it was already reverted
     double_preview = asyncio.run(
         svc._execute_undo_internal(
             hass, tmp_path, backup_id=second["backup_id"], dry_run=True
@@ -250,6 +250,14 @@ def test_undo_lifo_warning_reverted_at_double_undo_and_delete(
     )
     assert double_preview["already_reverted"] is True
     assert any("already reverted" in w for w in double_preview["warnings"])
+
+    # Double undo (dry_run=False) is BLOCKED to prevent double-inverting DB sums
+    with pytest.raises(ServiceValidationError, match="already reverted"):
+        asyncio.run(
+            svc._execute_undo_internal(
+                hass, tmp_path, backup_id=second["backup_id"], dry_run=False
+            )
+        )
 
     # Undoing first backup now has no active LIFO overlap; delete_after_undo removes file
     undone_first = asyncio.run(
@@ -265,3 +273,109 @@ def test_undo_lifo_warning_reverted_at_double_undo_and_delete(
     assert undone_first["deleted"] is True
     assert not any("LIFO" in w for w in undone_first["warnings"])
     assert [r.backup_id for r in list_backups(tmp_path)] == [second["backup_id"]]
+
+
+def test_partial_fix_failure_only_reverts_applied_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    sum_calls, _state_calls = _patch_recorder(monkeypatch, _sample_series())
+
+    call_count = 0
+
+    def _flaky_adjust(_hass, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 2:
+            raise RuntimeError("recorder write failed on second entry")
+        sum_calls.append(kwargs)
+
+    monkeypatch.setattr(svc, "apply_sum_adjustment", _flaky_adjust)
+
+    with pytest.raises(ServiceValidationError, match="Repair failed partway through"):
+        asyncio.run(
+            svc._execute_fix_internal(
+                hass,
+                tmp_path,
+                {
+                    ATTR_STATISTIC_IDS: ["sensor.plug"],
+                    ATTR_DRY_RUN: False,
+                    ATTR_UPDATE_STATE: True,
+                },
+            )
+        )
+
+    # Only first entry applied; backup records exact partial progress
+    backups = list_backups(tmp_path)
+    assert len(backups) == 1
+    b = backups[0]
+    assert b.entries[0].sum_applied is True
+    assert b.entries[1].sum_applied is False
+    assert b.entries[1].state_applied is False
+
+    # Restore cleanly: undo must ONLY invert the first applied entry
+    sum_calls.clear()
+    _patch_recorder(monkeypatch, _sample_series())
+    undone = asyncio.run(
+        svc._execute_undo_internal(hass, tmp_path, backup_id=b.backup_id, dry_run=False)
+    )
+    assert undone["restored"] is True
+    assert len(sum_calls) == 1
+    assert sum_calls[0]["start_ts"] == b.entries[0].start_ts
+    assert sum_calls[0]["adjustment"] == -b.entries[0].applied_adjustment
+
+
+def test_partial_undo_failure_saves_progress_and_retry_skips_reverted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    sum_calls, _state_calls = _patch_recorder(monkeypatch, _sample_series())
+
+    fix_res = asyncio.run(
+        svc._execute_fix_internal(
+            hass,
+            tmp_path,
+            {
+                ATTR_STATISTIC_IDS: ["sensor.plug"],
+                ATTR_DRY_RUN: False,
+                ATTR_UPDATE_STATE: True,
+            },
+        )
+    )
+    backup_id = fix_res["backup_id"]
+    sum_calls.clear()
+
+    undo_attempt = 0
+
+    def _flaky_undo_adjust(_hass, **kwargs):
+        nonlocal undo_attempt
+        undo_attempt += 1
+        if undo_attempt == 2:
+            raise RuntimeError("transient undo failure")
+        sum_calls.append(kwargs)
+
+    monkeypatch.setattr(svc, "apply_sum_adjustment", _flaky_undo_adjust)
+
+    with pytest.raises(ServiceValidationError, match="Undo failed partway through"):
+        asyncio.run(
+            svc._execute_undo_internal(hass, tmp_path, backup_id=backup_id, dry_run=False)
+        )
+
+    after_fail = load_backup(tmp_path, backup_id)
+    assert after_fail.is_reverted is False
+    assert after_fail.entries[0].reverted is True
+    assert after_fail.entries[1].reverted is False
+
+    # Retry succeeds and ONLY reverts the second entry (never double-inverts entry 0)
+    sum_calls.clear()
+    _patch_recorder(monkeypatch, _sample_series())
+    retry_res = asyncio.run(
+        svc._execute_undo_internal(hass, tmp_path, backup_id=backup_id, dry_run=False)
+    )
+    assert retry_res["restored"] is True
+    assert len(sum_calls) == 1
+    assert sum_calls[0]["start_ts"] == after_fail.entries[1].start_ts

@@ -540,7 +540,7 @@ def test_missing_row_and_null_sum_fail_without_deleting_backup(
                 unit_of_measurement="kWh",
                 start_ts=1_760_003_600.0,
                 old_state=None,
-                new_state=10.0,
+                new_state=1010.0,
                 old_sum=110.0,
                 applied_adjustment=-1000.0,
                 state_updated=True,
@@ -707,7 +707,8 @@ def test_crash_after_undo_write_resolves_without_double_inversion(
 
     async def _fail_second_read(*args, **kwargs):
         calls["n"] += 1
-        if calls["n"] == 2:
+        # 1: Phase 1 conflict check, 2: Phase 2 before_sum, 3: Phase 2 post-write read -> fail!
+        if calls["n"] == 3:
             raise RuntimeError("DB temporarily unreadable after undo write")
         return await real_read(*args, **kwargs)
 

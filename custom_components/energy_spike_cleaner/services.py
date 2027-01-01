@@ -527,6 +527,21 @@ def _notify_scan_preview(
 
 
 SUM_VERIFY_TOLERANCE = 1e-7
+DEFAULT_COMMIT_WAIT_SECONDS = 2.0
+COMMIT_POLL_INTERVAL_SECONDS = 0.05
+
+
+def _commit_wait_seconds(hass: HomeAssistant) -> float:
+    """Return bounded post-write wait accounting for recorder commit_interval."""
+    try:
+        from homeassistant.components.recorder import get_instance
+
+        interval = getattr(get_instance(hass), "commit_interval", None)
+        if isinstance(interval, (int, float)) and interval > 0:
+            return min(max(float(interval) + 1.0, DEFAULT_COMMIT_WAIT_SECONDS), 10.0)
+    except Exception:
+        pass
+    return DEFAULT_COMMIT_WAIT_SECONDS
 
 
 def _sum_tolerance(adjustment: float) -> float:
@@ -570,11 +585,12 @@ async def _apply_and_verify_sum_change(
     unit_of_measurement: str | None,
     table: str,
 ) -> str:
-    """Apply a sum adjustment and verify the actual DB value against before + delta.
+    """Apply a sum adjustment and poll until the DB commit is observable.
 
     Returns one of:
       - "verified": DB sum matches before_sum + adjustment within strict tolerance.
-      - "noop": DB sum is still before_sum (write silently did not persist).
+      - "pending": DB sum still equals before_sum after bounded commit wait;
+        caller must keep pending_op / ambiguous status instead of discarding it.
       - "ambiguous": post-write read failed, row missing/NULL, or unexpected value.
     """
     tolerance = _sum_tolerance(adjustment)
@@ -589,24 +605,30 @@ async def _apply_and_verify_sum_change(
     )
     await async_wait_recorder(hass)
 
-    try:
-        after = await async_read_statistic_point(
-            hass,
-            statistic_id=statistic_id,
-            start_ts=start_ts,
-            table=table,
-        )
-    except Exception:
-        return "ambiguous"
+    deadline = asyncio.get_running_loop().time() + _commit_wait_seconds(hass)
+    while True:
+        try:
+            after = await async_read_statistic_point(
+                hass,
+                statistic_id=statistic_id,
+                start_ts=start_ts,
+                table=table,
+            )
+        except Exception:
+            return "ambiguous"
 
-    if after is None or after.sum is None:
-        return "ambiguous"
+        if after is None or after.sum is None:
+            return "ambiguous"
 
-    if abs(after.sum - expected) <= tolerance:
-        return "verified"
-    if abs(after.sum - before_sum) <= tolerance:
-        return "noop"
-    return "ambiguous"
+        if abs(after.sum - expected) <= tolerance:
+            return "verified"
+        if abs(after.sum - before_sum) > tolerance:
+            return "ambiguous"
+
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            return "pending"
+        await asyncio.sleep(min(COMMIT_POLL_INTERVAL_SECONDS, remaining))
 
 
 def _get_mutation_lock(hass: HomeAssistant) -> asyncio.Lock:
@@ -772,21 +794,24 @@ async def _execute_fix_locked(
                     )
                     applied_entries[idx] = entry
                     await _persist_fix_progress()
-                elif outcome == "noop":
+                elif outcome == "pending":
+                    # Keep pending_op='fix_sum' & sum_state='ambiguous' in case a delayed
+                    # recorder commit finishes after the poll deadline.
                     entry = BackupEntry(
                         **{
                             **entry.__dict__,
                             "sum_applied": False,
-                            "pending_op": None,
-                            "sum_state": "idle",
+                            "sum_state": "ambiguous",
                         }
                     )
                     applied_entries[idx] = entry
                     await _persist_fix_progress()
                     raise ServiceValidationError(
-                        f"Sum adjustment did not persist for {change.statistic_id} "
-                        f"at {change.start_ts}: before={before_sum:.8g}, "
-                        f"delta={change.adjustment:.8g}, expected={expected_after:.8g}."
+                        f"Sum adjustment did not persist within commit wait for "
+                        f"{change.statistic_id} at {change.start_ts}: "
+                        f"before={before_sum:.8g}, delta={change.adjustment:.8g}, "
+                        f"expected={expected_after:.8g}. Marked ambiguous "
+                        "(pending_op='fix_sum') for safe undo resolution."
                     )
                 else:
                     entry = BackupEntry(
@@ -823,6 +848,19 @@ async def _execute_fix_locked(
                 entry = BackupEntry(**{**entry.__dict__, "state_applied": True})
                 applied_entries[idx] = entry
                 await _persist_fix_progress()
+    except asyncio.CancelledError:
+        progress_record = BackupRecord(
+            schema_version=backup_record.schema_version,
+            backup_id=backup_record.backup_id,
+            created_at=backup_record.created_at,
+            strategy=backup_record.strategy,
+            update_state=backup_record.update_state,
+            entries=applied_entries,
+            reverted_at=None,
+        )
+        update_backup_record(backup_dir, progress_record)
+        _update_backup_state(hass, backup_dir)
+        raise
     except Exception as err:
         # Progress for every completed sub-step is already persisted atomically
         await _persist_fix_progress()
@@ -969,11 +1007,16 @@ async def _execute_undo_locked(
         )
 
     try:
+        # Phase 0: synchronize recorder queue before inspecting ANY pending/ambiguous entry
+        await async_wait_recorder(hass)
+
+        # Phase 1 (READ-ONLY): resolve ALL pending/ambiguous entries against current DB
+        # snapshots BEFORE performing any undo mutation so earlier undos never shift the
+        # cumulative sums of later unresolved entries.
         for idx, entry in enumerate(progress_entries):
             if entry.reverted:
                 continue
 
-            # Resolve any pending/ambiguous sum operation by inspecting actual DB value first
             if entry.pending_op == "fix_sum" or (
                 entry.sum_state in ("pending", "ambiguous")
                 and not entry.sum_applied
@@ -1000,7 +1043,6 @@ async def _execute_undo_locked(
                         f"at {entry.start_ts}: database state is unreadable or incomplete."
                     )
                 if abs(current.sum - entry.expected_after_sum) <= tol:
-                    # Fix write DID persist prior to crash/read error
                     entry = BackupEntry(
                         **{
                             **entry.__dict__,
@@ -1012,7 +1054,6 @@ async def _execute_undo_locked(
                     progress_entries[idx] = entry
                     await _persist_undo_progress()
                 elif abs(current.sum - entry.expected_before_sum) <= tol:
-                    # Fix write did NOT persist prior to crash/read error
                     entry = BackupEntry(
                         **{
                             **entry.__dict__,
@@ -1059,7 +1100,6 @@ async def _execute_undo_locked(
                         f"at {entry.start_ts}: database state is unreadable or incomplete."
                     )
                 if abs(current.sum - entry.expected_after_sum) <= tol:
-                    # Undo write DID persist prior to crash/read error; DO NOT double-invert
                     entry = BackupEntry(
                         **{
                             **entry.__dict__,
@@ -1071,7 +1111,6 @@ async def _execute_undo_locked(
                     progress_entries[idx] = entry
                     await _persist_undo_progress()
                 elif abs(current.sum - entry.expected_before_sum) <= tol:
-                    # Undo write did NOT persist prior to crash/read error
                     entry = BackupEntry(
                         **{
                             **entry.__dict__,
@@ -1091,6 +1130,16 @@ async def _execute_undo_locked(
                         f"expected_before={entry.expected_before_sum:.8g}, "
                         f"expected_after={entry.expected_after_sum:.8g}. Refusing blind undo."
                     )
+
+        # Phase 2 (LIFO MUTATION): revert newest timestamps first so earlier cumulative
+        # undos never shift the sums of later entries in the same backup.
+        undo_order = sorted(
+            (i for i, e in enumerate(progress_entries) if not e.reverted),
+            key=lambda i: (progress_entries[i].statistic_id, progress_entries[i].start_ts),
+            reverse=True,
+        )
+        for idx in undo_order:
+            entry = progress_entries[idx]
 
             # Step A: revert cumulative sum (ONLY mark sum_reverted after DB verification)
             if (
@@ -1139,20 +1188,21 @@ async def _execute_undo_locked(
                     )
                     progress_entries[idx] = entry
                     await _persist_undo_progress()
-                elif outcome == "noop":
+                elif outcome == "pending":
                     entry = BackupEntry(
                         **{
                             **entry.__dict__,
-                            "pending_op": None,
-                            "sum_state": "applied",
+                            "sum_state": "ambiguous",
                         }
                     )
                     progress_entries[idx] = entry
                     await _persist_undo_progress()
                     raise ServiceValidationError(
-                        f"Undo sum adjustment did not persist for {entry.statistic_id} "
-                        f"at {entry.start_ts}: before={before_sum:.8g}, "
-                        f"delta={undo_delta:.8g}, expected={expected_after:.8g}."
+                        f"Undo sum adjustment did not persist within commit wait for "
+                        f"{entry.statistic_id} at {entry.start_ts}: "
+                        f"before={before_sum:.8g}, delta={undo_delta:.8g}, "
+                        f"expected={expected_after:.8g}. Marked ambiguous "
+                        "(pending_op='undo_sum') for safe retry."
                     )
                 else:
                     entry = BackupEntry(
@@ -1189,6 +1239,19 @@ async def _execute_undo_locked(
             entry = BackupEntry(**{**entry.__dict__, "reverted": True})
             progress_entries[idx] = entry
             await _persist_undo_progress()
+    except asyncio.CancelledError:
+        partial_record = BackupRecord(
+            schema_version=record.schema_version,
+            backup_id=record.backup_id,
+            created_at=record.created_at,
+            strategy=record.strategy,
+            update_state=record.update_state,
+            entries=progress_entries,
+            reverted_at=record.reverted_at,
+        )
+        update_backup_record(backup_dir, partial_record)
+        _update_backup_state(hass, backup_dir)
+        raise
     except Exception as err:
         await _persist_undo_progress()
         await hass.async_add_executor_job(_update_backup_state, hass, backup_dir)

@@ -702,11 +702,15 @@ def _get_inflight_state_tasks(hass: HomeAssistant) -> set[asyncio.Task[Any]]:
 
 
 async def _await_inflight_state_tasks(hass: HomeAssistant) -> None:
-    """Wait until any previously cancelled in-flight state executor jobs finish."""
+    """Wait until any previously cancelled in-flight state executor jobs finish.
+
+    Shielding prevents a repeated cancellation on the waiter from propagating
+    cancellation into the underlying DB writer tasks.
+    """
     tasks = _get_inflight_state_tasks(hass)
     if not tasks:
         return
-    await asyncio.gather(*list(tasks), return_exceptions=True)
+    await asyncio.shield(asyncio.gather(*list(tasks), return_exceptions=True))
 
 
 async def _run_state_update_tracked(
@@ -1256,11 +1260,15 @@ async def _execute_undo_locked(
                             "still shows pre-write sum after commit wait; kept ambiguous "
                             "to guard against a late commit."
                         )
+                    # Undo did not persist: restore fix expectations so Phase 1 conflict
+                    # checks compare against the still-active post-fix sum.
                     entry = BackupEntry(
                         **{
                             **entry.__dict__,
                             "pending_op": None,
                             "sum_state": "applied",
+                            "expected_before_sum": entry.expected_after_sum,
+                            "expected_after_sum": entry.expected_before_sum,
                         }
                     )
                     progress_entries[idx] = entry

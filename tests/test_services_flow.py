@@ -1454,3 +1454,110 @@ def test_inflight_state_executor_awaited_before_undo_recovery(
     asyncio.run(_run_scenario())
     assert [p.sum for p in store["sensor.plug"].points] == [10.0, 110.0, 111.0]
     assert [p.state for p in store["sensor.plug"].points] == [10.0, 110.0, 111.0]
+
+
+def test_undo_noop_then_retry_undo_restores_exact_sums_and_blocks_third(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """10/110/110/110 -> fix -> 1st undo no-op -> 2nd undo restores all -> 3rd blocked."""
+    base_ts = 1_760_000_000.0
+    store = {
+        "sensor.plug": StatisticSeries(
+            statistic_id="sensor.plug",
+            unit_of_measurement="kWh",
+            has_sum=True,
+            points=[
+                StatPoint(start_ts=base_ts, state=10.0, sum=10.0),
+                StatPoint(start_ts=base_ts + 3600.0, state=110.0, sum=110.0),
+                StatPoint(start_ts=base_ts + 7200.0, state=110.0, sum=110.0),
+                StatPoint(start_ts=base_ts + 10800.0, state=110.0, sum=110.0),
+            ],
+        )
+    }
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    _patch_recorder(monkeypatch, store)
+    monkeypatch.setattr(svc, "DEFAULT_COMMIT_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(svc, "COMMIT_POLL_INTERVAL_SECONDS", 0.01)
+
+    fix_res = asyncio.run(
+        svc._execute_fix_internal(
+            hass,
+            tmp_path,
+            {
+                ATTR_STATISTIC_IDS: ["sensor.plug"],
+                ATTR_DRY_RUN: False,
+                ATTR_UPDATE_STATE: True,
+                ATTR_ANOMALY_TYPES: [ANOMALY_THRESHOLD],
+            },
+        )
+    )
+    backup_id = fix_res["backup_id"]
+    assert [p.sum for p in store["sensor.plug"].points] == [10.0, 10.0, 10.0, 10.0]
+
+    # 1st undo: simulate silent no-op sum adjustment
+    monkeypatch.setattr(svc, "apply_sum_adjustment", lambda *_a, **_kw: None)
+    with pytest.raises(ServiceValidationError, match="did not persist"):
+        asyncio.run(
+            svc._execute_undo_internal(hass, tmp_path, backup_id=backup_id, dry_run=False)
+        )
+
+    after_fail = load_backup(tmp_path, backup_id)
+    assert after_fail.entries[0].pending_op == "undo_sum"
+    assert after_fail.entries[0].sum_state == "ambiguous"
+    assert [p.sum for p in store["sensor.plug"].points] == [10.0, 10.0, 10.0, 10.0]
+
+    # 2nd undo: normal writer restored -> must NOT report false sum conflict!
+    _patch_recorder(monkeypatch, store)
+    undone = asyncio.run(
+        svc._execute_undo_internal(hass, tmp_path, backup_id=backup_id, dry_run=False)
+    )
+    assert undone["restored"] is True
+    assert [p.sum for p in store["sensor.plug"].points] == [10.0, 110.0, 110.0, 110.0]
+    assert [p.state for p in store["sensor.plug"].points] == [10.0, 110.0, 110.0, 110.0]
+
+    # 3rd undo: must be rejected as already reverted
+    with pytest.raises(ServiceValidationError, match="already reverted"):
+        asyncio.run(
+            svc._execute_undo_internal(hass, tmp_path, backup_id=backup_id, dry_run=False)
+        )
+
+
+def test_await_inflight_state_tasks_shields_from_repeated_cancellation() -> None:
+    """Cancelling a waiter in _await_inflight_state_tasks must not cancel the DB task."""
+    hass = _FakeHass()
+
+    async def _run() -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        finished = {"ok": False, "cancelled": False}
+
+        async def _writer() -> None:
+            started.set()
+            try:
+                await release.wait()
+                finished["ok"] = True
+            except asyncio.CancelledError:
+                finished["cancelled"] = True
+                raise
+
+        writer_task = asyncio.create_task(_writer())
+        tasks = svc._get_inflight_state_tasks(hass)
+        tasks.add(writer_task)
+        writer_task.add_done_callback(tasks.discard)
+        await started.wait()
+
+        waiter = asyncio.create_task(svc._await_inflight_state_tasks(hass))
+        await asyncio.sleep(0.01)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+
+        assert not writer_task.cancelled()
+        release.set()
+        await writer_task
+        assert finished["ok"] is True
+        assert finished["cancelled"] is False
+
+    asyncio.run(_run())

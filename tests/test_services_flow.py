@@ -1229,3 +1229,227 @@ def test_pending_fix_state_parallel_change_refuses_blind_overwrite(
 
     assert store["sensor.plug"].points[0].state == 77.0
     assert load_backup(tmp_path, backup.backup_id).entries[0].state_status == "ambiguous"
+
+
+def test_regular_undo_refuses_to_overwrite_external_state_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regular undo must NOT overwrite state externally changed from 10 to 77."""
+    base_ts = 1_760_000_000.0
+    store = {
+        "sensor.plug": StatisticSeries(
+            statistic_id="sensor.plug",
+            unit_of_measurement="kWh",
+            has_sum=True,
+            points=[
+                StatPoint(start_ts=base_ts, state=10.0, sum=10.0),
+                StatPoint(start_ts=base_ts + 3600.0, state=110.0, sum=110.0),
+                StatPoint(start_ts=base_ts + 7200.0, state=111.0, sum=111.0),
+            ],
+        )
+    }
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    _patch_recorder(monkeypatch, store)
+
+    fix_res = asyncio.run(
+        svc._execute_fix_internal(
+            hass,
+            tmp_path,
+            {
+                ATTR_STATISTIC_IDS: ["sensor.plug"],
+                ATTR_DRY_RUN: False,
+                ATTR_UPDATE_STATE: True,
+                ATTR_ANOMALY_TYPES: [ANOMALY_THRESHOLD],
+            },
+        )
+    )
+    assert fix_res["applied"] is True
+    assert store["sensor.plug"].points[1].sum == 10.0
+    assert store["sensor.plug"].points[1].state == 10.0
+
+    # External edit modifies state to 77.0 after completed fix
+    store["sensor.plug"].points[1] = StatPoint(
+        start_ts=base_ts + 3600.0, state=77.0, sum=10.0
+    )
+
+    with pytest.raises(ServiceValidationError, match="State conflict detected"):
+        asyncio.run(
+            svc._execute_undo_internal(
+                hass, tmp_path, backup_id=fix_res["backup_id"], dry_run=False
+            )
+        )
+
+    assert store["sensor.plug"].points[1].state == 77.0
+    assert store["sensor.plug"].points[1].sum == 10.0
+    assert load_backup(tmp_path, fix_res["backup_id"]).is_reverted is False
+
+
+def test_regular_undo_refuses_to_revert_external_sum_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regular undo must abort cleanly if sum was externally changed."""
+    base_ts = 1_760_000_000.0
+    store = {
+        "sensor.plug": StatisticSeries(
+            statistic_id="sensor.plug",
+            unit_of_measurement="kWh",
+            has_sum=True,
+            points=[
+                StatPoint(start_ts=base_ts, state=10.0, sum=10.0),
+                StatPoint(start_ts=base_ts + 3600.0, state=110.0, sum=110.0),
+                StatPoint(start_ts=base_ts + 7200.0, state=111.0, sum=111.0),
+            ],
+        )
+    }
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    _patch_recorder(monkeypatch, store)
+
+    fix_res = asyncio.run(
+        svc._execute_fix_internal(
+            hass,
+            tmp_path,
+            {
+                ATTR_STATISTIC_IDS: ["sensor.plug"],
+                ATTR_DRY_RUN: False,
+                ATTR_UPDATE_STATE: True,
+                ATTR_ANOMALY_TYPES: [ANOMALY_THRESHOLD],
+            },
+        )
+    )
+    store["sensor.plug"].points[1] = StatPoint(
+        start_ts=base_ts + 3600.0, state=10.0, sum=42.0
+    )
+
+    with pytest.raises(ServiceValidationError, match="Sum conflict detected"):
+        asyncio.run(
+            svc._execute_undo_internal(
+                hass, tmp_path, backup_id=fix_res["backup_id"], dry_run=False
+            )
+        )
+
+    assert store["sensor.plug"].points[1].sum == 42.0
+    assert store["sensor.plug"].points[1].state == 10.0
+    assert load_backup(tmp_path, fix_res["backup_id"]).is_reverted is False
+
+
+def test_pending_fix_sum_timeout_stays_ambiguous_instead_of_idle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """First recovery timeout on a still-'pending' sum must keep pending_op & mark ambiguous."""
+    base_ts = 1_760_000_000.0
+    store = _sample_series(base_ts)
+    hass = _FakeHass()
+    _patch_recorder(monkeypatch, store)
+    monkeypatch.setattr(svc, "DEFAULT_COMMIT_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(svc, "COMMIT_POLL_INTERVAL_SECONDS", 0.01)
+
+    backup = create_backup(
+        tmp_path,
+        strategy="remove_spike",
+        update_state=False,
+        entries=[
+            BackupEntry(
+                statistic_id="sensor.plug",
+                table="statistics",
+                unit_of_measurement="kWh",
+                start_ts=base_ts + 3600.0,
+                old_state=1010.0,
+                new_state=10.0,
+                old_sum=1010.0,
+                applied_adjustment=-1000.0,
+                state_updated=False,
+                sum_applied=False,
+                state_applied=False,
+                pending_op="fix_sum",
+                expected_before_sum=1010.0,
+                expected_after_sum=10.0,
+                sum_state="pending",
+            )
+        ],
+    )
+
+    with pytest.raises(ServiceValidationError, match="kept ambiguous"):
+        asyncio.run(
+            svc._execute_undo_internal(hass, tmp_path, backup_id=backup.backup_id, dry_run=False)
+        )
+
+    after = load_backup(tmp_path, backup.backup_id)
+    assert after.entries[0].pending_op == "fix_sum"
+    assert after.entries[0].sum_state == "ambiguous"
+
+
+def test_inflight_state_executor_awaited_before_undo_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Undo waits for a cancelled in-flight state update task before reading DB."""
+    base_ts = 1_760_000_000.0
+    store = {
+        "sensor.plug": StatisticSeries(
+            statistic_id="sensor.plug",
+            unit_of_measurement="kWh",
+            has_sum=True,
+            points=[
+                StatPoint(start_ts=base_ts, state=10.0, sum=10.0),
+                StatPoint(start_ts=base_ts + 3600.0, state=110.0, sum=110.0),
+                StatPoint(start_ts=base_ts + 7200.0, state=111.0, sum=111.0),
+            ],
+        )
+    }
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    _patch_recorder(monkeypatch, store)
+    real_update = svc.async_update_statistic_state
+
+    async def _run_scenario() -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _slow_state_update(_hass, **kwargs):
+            started.set()
+            await release.wait()
+            return await real_update(_hass, **kwargs)
+
+        monkeypatch.setattr(svc, "async_update_statistic_state", _slow_state_update)
+
+        fix_task = asyncio.create_task(
+            svc._execute_fix_internal(
+                hass,
+                tmp_path,
+                {
+                    ATTR_STATISTIC_IDS: ["sensor.plug"],
+                    ATTR_DRY_RUN: False,
+                    ATTR_UPDATE_STATE: True,
+                    ATTR_ANOMALY_TYPES: [ANOMALY_THRESHOLD],
+                },
+            )
+        )
+        await started.wait()
+        fix_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await fix_task
+
+        backup = list_backups(tmp_path)[0]
+        assert backup.entries[0].state_pending_op == "fix_state"
+        assert backup.entries[0].state_status == "pending"
+        # DB still has old state=110.0 because the executor task is still running!
+        assert store["sensor.plug"].points[1].state == 110.0
+
+        # Start undo while slow worker is still running, then release the worker
+        undo_task = asyncio.create_task(
+            svc._execute_undo_internal(
+                hass, tmp_path, backup_id=backup.backup_id, dry_run=False
+            )
+        )
+        await asyncio.sleep(0.02)
+        release.set()
+        undone = await undo_task
+        assert undone["restored"] is True
+
+    asyncio.run(_run_scenario())
+    assert [p.sum for p in store["sensor.plug"].points] == [10.0, 110.0, 111.0]
+    assert [p.state for p in store["sensor.plug"].points] == [10.0, 110.0, 111.0]

@@ -691,6 +691,48 @@ def _get_mutation_lock(hass: HomeAssistant) -> asyncio.Lock:
     return lock
 
 
+def _get_inflight_state_tasks(hass: HomeAssistant) -> set[asyncio.Task[Any]]:
+    """Return set of in-flight state update tasks that must settle before recovery."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    tasks = domain_data.get("inflight_state_tasks")
+    if not isinstance(tasks, set):
+        tasks = set()
+        domain_data["inflight_state_tasks"] = tasks
+    return tasks
+
+
+async def _await_inflight_state_tasks(hass: HomeAssistant) -> None:
+    """Wait until any previously cancelled in-flight state executor jobs finish."""
+    tasks = _get_inflight_state_tasks(hass)
+    if not tasks:
+        return
+    await asyncio.gather(*list(tasks), return_exceptions=True)
+
+
+async def _run_state_update_tracked(
+    hass: HomeAssistant,
+    *,
+    statistic_id: str,
+    start_ts: float,
+    new_state: float | None,
+    table: str,
+) -> int:
+    """Execute async_update_statistic_state via a tracked task resilient to cancellation."""
+    tasks = _get_inflight_state_tasks(hass)
+    task: asyncio.Task[int] = asyncio.create_task(
+        async_update_statistic_state(
+            hass,
+            statistic_id=statistic_id,
+            start_ts=start_ts,
+            new_state=new_state,
+            table=table,
+        )
+    )
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    return await asyncio.shield(task)
+
+
 async def _execute_fix_internal(
     hass: HomeAssistant,
     backup_dir: Path,
@@ -700,6 +742,7 @@ async def _execute_fix_internal(
     if dry_run:
         return await _execute_fix_locked(hass, backup_dir, call_data)
     async with _get_mutation_lock(hass):
+        await _await_inflight_state_tasks(hass)
         return await _execute_fix_locked(hass, backup_dir, call_data)
 
 
@@ -892,7 +935,7 @@ async def _execute_fix_locked(
                 applied_entries[idx] = entry
                 await _persist_fix_progress()
 
-                updated_rows = await async_update_statistic_state(
+                updated_rows = await _run_state_update_tracked(
                     hass,
                     statistic_id=change.statistic_id,
                     start_ts=change.start_ts,
@@ -1084,12 +1127,14 @@ async def _execute_undo_locked(
         )
 
     try:
-        # Phase 0: synchronize recorder queue before inspecting ANY pending/ambiguous entry
+        # Phase 0: wait for any previously cancelled state executor jobs and recorder queue
+        await _await_inflight_state_tasks(hass)
         await async_wait_recorder(hass)
 
-        # Phase 1 (READ-ONLY): resolve ALL pending/ambiguous entries against current DB
-        # snapshots BEFORE performing any undo mutation so earlier undos never shift the
-        # cumulative sums of later unresolved entries.
+        # Phase 1 (READ-ONLY): resolve ALL pending/ambiguous entries AND check ALL
+        # regularly applied entries for external conflicts BEFORE performing any undo
+        # mutation so foreign edits are never overwritten and earlier undos never shift
+        # cumulative sums of later entries.
         for idx, entry in enumerate(progress_entries):
             if entry.reverted:
                 continue
@@ -1132,6 +1177,18 @@ async def _execute_undo_locked(
                     progress_entries[idx] = entry
                     await _persist_undo_progress()
                 elif outcome == "before":
+                    # If this entry was still 'pending' (first check after cancel/interrupt),
+                    # keep pending_op intact and mark 'ambiguous' rather than prematurely
+                    # discarding it before a potentially late commit lands.
+                    if entry.sum_state == "pending":
+                        entry = BackupEntry(**{**entry.__dict__, "sum_state": "ambiguous"})
+                        progress_entries[idx] = entry
+                        await _persist_undo_progress()
+                        raise ServiceValidationError(
+                            f"Pending fix_sum for {entry.statistic_id} at {entry.start_ts} "
+                            "still shows pre-write sum after commit wait; kept ambiguous "
+                            "to guard against a late commit."
+                        )
                     entry = BackupEntry(
                         **{
                             **entry.__dict__,
@@ -1190,6 +1247,15 @@ async def _execute_undo_locked(
                     progress_entries[idx] = entry
                     await _persist_undo_progress()
                 elif outcome == "before":
+                    if entry.sum_state == "pending":
+                        entry = BackupEntry(**{**entry.__dict__, "sum_state": "ambiguous"})
+                        progress_entries[idx] = entry
+                        await _persist_undo_progress()
+                        raise ServiceValidationError(
+                            f"Pending undo_sum for {entry.statistic_id} at {entry.start_ts} "
+                            "still shows pre-write sum after commit wait; kept ambiguous "
+                            "to guard against a late commit."
+                        )
                     entry = BackupEntry(
                         **{
                             **entry.__dict__,
@@ -1313,6 +1379,46 @@ async def _execute_undo_locked(
                         f"expected_after={entry.expected_after_state}. Refusing blind overwrite."
                     )
 
+            # Conflict check for regularly applied entries (never overwrite external edits)
+            needs_sum_revert = (
+                entry.sum_applied
+                and not entry.sum_reverted
+                and abs(entry.applied_adjustment) > 0
+            )
+            needs_state_revert = (
+                entry.state_applied and entry.state_updated and not entry.state_reverted
+            )
+            if needs_sum_revert or needs_state_revert:
+                current = await async_read_statistic_point(
+                    hass,
+                    statistic_id=entry.statistic_id,
+                    start_ts=entry.start_ts,
+                    table=entry.table,
+                )
+                if current is None:
+                    raise ServiceValidationError(
+                        f"Conflict detected before undo for {entry.statistic_id} "
+                        f"at {entry.start_ts}: statistic row missing. Refusing blind undo."
+                    )
+                if needs_state_revert and not _states_match(current.state, entry.new_state):
+                    raise ServiceValidationError(
+                        f"State conflict detected before undo for {entry.statistic_id} "
+                        f"at {entry.start_ts}: current state is {current.state}, "
+                        f"expected {entry.new_state}. Refusing to overwrite external change."
+                    )
+                if needs_sum_revert and entry.expected_after_sum is not None:
+                    tol = _sum_tolerance(entry.applied_adjustment)
+                    if (
+                        current.sum is None
+                        or abs(current.sum - entry.expected_after_sum) > tol
+                    ):
+                        raise ServiceValidationError(
+                            f"Sum conflict detected before undo for {entry.statistic_id} "
+                            f"at {entry.start_ts}: current sum is {current.sum}, "
+                            f"expected {entry.expected_after_sum:.8g}. Refusing to revert "
+                            "over external change."
+                        )
+
         # Phase 2 (LIFO MUTATION): revert newest timestamps first so earlier cumulative
         # undos never shift the sums of later entries in the same backup.
         undo_order = sorted(
@@ -1414,7 +1520,7 @@ async def _execute_undo_locked(
                 progress_entries[idx] = entry
                 await _persist_undo_progress()
 
-                updated_rows = await async_update_statistic_state(
+                updated_rows = await _run_state_update_tracked(
                     hass,
                     statistic_id=entry.statistic_id,
                     start_ts=entry.start_ts,

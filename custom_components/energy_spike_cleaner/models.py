@@ -114,6 +114,10 @@ class BackupEntry:
     expected_before_sum: float | None = None
     expected_after_sum: float | None = None
     sum_state: str = "idle"
+    state_pending_op: str | None = None
+    expected_before_state: float | None = None
+    expected_after_state: float | None = None
+    state_status: str = "idle"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -124,8 +128,13 @@ class BackupEntry:
         reverted = bool(data.get("reverted", False))
         sum_applied = bool(data.get("sum_applied", True))
         sum_reverted = bool(data.get("sum_reverted", reverted))
+        state_applied = bool(data.get("state_applied", state_updated))
+        state_reverted = bool(data.get("state_reverted", reverted))
         default_sum_state = (
             "reverted" if sum_reverted else ("applied" if sum_applied else "idle")
+        )
+        default_state_status = (
+            "reverted" if state_reverted else ("applied" if state_applied else "idle")
         )
         return cls(
             statistic_id=str(data["statistic_id"]),
@@ -139,10 +148,10 @@ class BackupEntry:
             state_updated=state_updated,
             # Backwards-compatible defaults for snapshots created before v1.6.0-beta.5
             sum_applied=sum_applied,
-            state_applied=bool(data.get("state_applied", state_updated)),
+            state_applied=state_applied,
             reverted=reverted,
             sum_reverted=sum_reverted,
-            state_reverted=bool(data.get("state_reverted", reverted)),
+            state_reverted=state_reverted,
             pending_op=str(data["pending_op"]) if data.get("pending_op") is not None else None,
             expected_before_sum=(
                 float(data["expected_before_sum"])
@@ -155,6 +164,22 @@ class BackupEntry:
                 else None
             ),
             sum_state=str(data.get("sum_state", default_sum_state)),
+            state_pending_op=(
+                str(data["state_pending_op"])
+                if data.get("state_pending_op") is not None
+                else None
+            ),
+            expected_before_state=(
+                float(data["expected_before_state"])
+                if data.get("expected_before_state") is not None
+                else None
+            ),
+            expected_after_state=(
+                float(data["expected_after_state"])
+                if data.get("expected_after_state") is not None
+                else None
+            ),
+            state_status=str(data.get("state_status", default_state_status)),
         )
 
 
@@ -185,7 +210,10 @@ class BackupRecord:
     @property
     def has_unresolved_entries(self) -> bool:
         return any(
-            entry.pending_op is not None or entry.sum_state in ("pending", "ambiguous")
+            entry.pending_op is not None
+            or entry.sum_state in ("pending", "ambiguous")
+            or entry.state_pending_op is not None
+            or entry.state_status in ("pending", "ambiguous")
             for entry in self.entries
         )
 

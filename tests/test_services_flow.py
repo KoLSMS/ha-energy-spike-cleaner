@@ -997,3 +997,235 @@ def test_cancellation_persists_pending_status_and_reraises(
     )
     assert undone["restored"] is True
     assert [p.sum for p in store["sensor.plug"].points] == [10.0, 1010.0, 1011.0, 1010.5]
+
+
+def test_cancellation_after_fix_state_commit_restores_both_sum_and_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """110/110 -> 10/10: CancelledError right after state commit before state_applied=True."""
+    base_ts = 1_760_000_000.0
+    store = {
+        "sensor.plug": StatisticSeries(
+            statistic_id="sensor.plug",
+            unit_of_measurement="kWh",
+            has_sum=True,
+            points=[
+                StatPoint(start_ts=base_ts, state=10.0, sum=10.0),
+                StatPoint(start_ts=base_ts + 3600.0, state=110.0, sum=110.0),
+                StatPoint(start_ts=base_ts + 7200.0, state=111.0, sum=111.0),
+                StatPoint(start_ts=base_ts + 10800.0, state=112.0, sum=112.0),
+            ],
+        )
+    }
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    _patch_recorder(monkeypatch, store)
+    real_update_state = svc.async_update_statistic_state
+
+    async def _commit_then_cancel(_hass, **kwargs):
+        updated = await real_update_state(_hass, **kwargs)
+        assert updated == 1
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(svc, "async_update_statistic_state", _commit_then_cancel)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            svc._execute_fix_internal(
+                hass,
+                tmp_path,
+                {
+                    ATTR_STATISTIC_IDS: ["sensor.plug"],
+                    ATTR_DRY_RUN: False,
+                    ATTR_UPDATE_STATE: True,
+                    ATTR_ANOMALY_TYPES: [ANOMALY_THRESHOLD],
+                },
+            )
+        )
+
+    backup = list_backups(tmp_path)[0]
+    assert backup.entries[0].sum_applied is True
+    assert backup.entries[0].state_applied is False
+    assert backup.entries[0].state_pending_op == "fix_state"
+    assert backup.entries[0].state_status == "pending"
+    assert backup.entries[0].expected_before_state == 110.0
+    assert backup.entries[0].expected_after_state == 10.0
+    # DB actually has BOTH updated:
+    assert store["sensor.plug"].points[1].sum == 10.0
+    assert store["sensor.plug"].points[1].state == 10.0
+
+    # Undo must restore BOTH sum AND state back to 110.0!
+    _patch_recorder(monkeypatch, store)
+    undone = asyncio.run(
+        svc._execute_undo_internal(hass, tmp_path, backup_id=backup.backup_id, dry_run=False)
+    )
+    assert undone["restored"] is True
+    assert [p.sum for p in store["sensor.plug"].points] == [10.0, 110.0, 111.0, 112.0]
+    assert [p.state for p in store["sensor.plug"].points] == [10.0, 110.0, 111.0, 112.0]
+
+
+def test_cancellation_after_undo_state_commit_does_not_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CancelledError right after undo state commit -> retry resolves without extra write."""
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    store = _sample_series()
+    _patch_recorder(monkeypatch, store)
+
+    fix_res = asyncio.run(
+        svc._execute_fix_internal(
+            hass,
+            tmp_path,
+            {
+                ATTR_STATISTIC_IDS: ["sensor.plug"],
+                ATTR_DRY_RUN: False,
+                ATTR_UPDATE_STATE: True,
+                ATTR_ANOMALY_TYPES: [ANOMALY_THRESHOLD],
+            },
+        )
+    )
+    backup_id = fix_res["backup_id"]
+
+    _patch_recorder(monkeypatch, store)
+    real_update_state = svc.async_update_statistic_state
+
+    async def _commit_then_cancel(_hass, **kwargs):
+        updated = await real_update_state(_hass, **kwargs)
+        assert updated == 1
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(svc, "async_update_statistic_state", _commit_then_cancel)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            svc._execute_undo_internal(hass, tmp_path, backup_id=backup_id, dry_run=False)
+        )
+
+    mid = load_backup(tmp_path, backup_id)
+    assert mid.entries[0].state_pending_op == "undo_state"
+    assert mid.entries[0].state_status == "pending"
+
+    sum_calls, state_calls = _patch_recorder(monkeypatch, store)
+    retry = asyncio.run(
+        svc._execute_undo_internal(hass, tmp_path, backup_id=backup_id, dry_run=False)
+    )
+    assert retry["restored"] is True
+    assert sum_calls == []
+    assert state_calls == []
+    assert store["sensor.plug"].points[1].state == 1010.0
+
+
+def test_pending_fix_sum_recovery_polls_delayed_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phase 1 recovery polls so a delayed commit from a cancelled fix is still detected."""
+    base_ts = 1_760_000_000.0
+    store = _sample_series(base_ts)
+    # Actual DB already moved to 10.0 after commit landed
+    store["sensor.plug"].points[1] = StatPoint(
+        start_ts=base_ts + 3600.0, state=1010.0, sum=10.0
+    )
+    hass = _FakeHass()
+    _patch_recorder(monkeypatch, store)
+    real_read = svc.async_read_statistic_point
+    reads = {"n": 0}
+
+    async def _delayed_recovery_read(_hass, *, statistic_id, start_ts, **kwargs):
+        reads["n"] += 1
+        if reads["n"] == 1:
+            return StatPoint(start_ts=start_ts, state=1010.0, sum=1010.0)
+        return await real_read(_hass, statistic_id=statistic_id, start_ts=start_ts, **kwargs)
+
+    monkeypatch.setattr(svc, "async_read_statistic_point", _delayed_recovery_read)
+    monkeypatch.setattr(svc, "COMMIT_POLL_INTERVAL_SECONDS", 0.01)
+
+    backup = create_backup(
+        tmp_path,
+        strategy="remove_spike",
+        update_state=False,
+        entries=[
+            BackupEntry(
+                statistic_id="sensor.plug",
+                table="statistics",
+                unit_of_measurement="kWh",
+                start_ts=base_ts + 3600.0,
+                old_state=1010.0,
+                new_state=10.0,
+                old_sum=1010.0,
+                applied_adjustment=-1000.0,
+                state_updated=False,
+                sum_applied=False,
+                state_applied=False,
+                pending_op="fix_sum",
+                expected_before_sum=1010.0,
+                expected_after_sum=10.0,
+                sum_state="pending",
+            )
+        ],
+    )
+
+    undone = asyncio.run(
+        svc._execute_undo_internal(hass, tmp_path, backup_id=backup.backup_id, dry_run=False)
+    )
+    assert undone["restored"] is True
+    assert reads["n"] >= 2
+    assert store["sensor.plug"].points[1].sum == 1010.0
+
+
+def test_pending_fix_state_parallel_change_refuses_blind_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base_ts = 1_760_000_000.0
+    store = {
+        "sensor.plug": StatisticSeries(
+            statistic_id="sensor.plug",
+            unit_of_measurement="kWh",
+            has_sum=True,
+            points=[StatPoint(start_ts=base_ts + 3600.0, state=77.0, sum=110.0)],
+        )
+    }
+    hass = _FakeHass()
+    _patch_recorder(monkeypatch, store)
+
+    backup = create_backup(
+        tmp_path,
+        strategy="remove_spike",
+        update_state=True,
+        entries=[
+            BackupEntry(
+                statistic_id="sensor.plug",
+                table="statistics",
+                unit_of_measurement="kWh",
+                start_ts=base_ts + 3600.0,
+                old_state=110.0,
+                new_state=10.0,
+                old_sum=110.0,
+                applied_adjustment=-100.0,
+                state_updated=True,
+                sum_applied=True,
+                state_applied=False,
+                sum_state="applied",
+                state_pending_op="fix_state",
+                expected_before_state=110.0,
+                expected_after_state=10.0,
+                state_status="pending",
+            )
+        ],
+    )
+
+    with pytest.raises(ServiceValidationError, match="Ambiguous pending fix_state"):
+        asyncio.run(
+            svc._execute_undo_internal(
+                hass,
+                tmp_path,
+                backup_id=backup.backup_id,
+                dry_run=False,
+                delete_after_undo=True,
+            )
+        )
+
+    assert store["sensor.plug"].points[0].state == 77.0
+    assert load_backup(tmp_path, backup.backup_id).entries[0].state_status == "ambiguous"

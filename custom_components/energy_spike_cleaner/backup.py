@@ -133,6 +133,12 @@ def mark_backup_reverted(
                 "state_reverted": True,
                 "pending_op": None,
                 "sum_state": "reverted" if entry.sum_applied else entry.sum_state,
+                "state_pending_op": None,
+                "state_status": (
+                    "reverted"
+                    if (entry.state_updated and entry.state_applied)
+                    else entry.state_status
+                ),
             }
         )
         for entry in record.entries

@@ -552,6 +552,56 @@ def _sum_tolerance(adjustment: float) -> float:
     return min(SUM_VERIFY_TOLERANCE, abs_adj / 100.0)
 
 
+def _states_match(
+    a: float | None,
+    b: float | None,
+    tol: float = SUM_VERIFY_TOLERANCE,
+) -> bool:
+    """Compare optional statistic state values safely (supports None/NULL)."""
+    if a is None or b is None:
+        return a is None and b is None
+    return abs(a - b) <= tol
+
+
+async def _poll_sum_resolution(
+    hass: HomeAssistant,
+    *,
+    statistic_id: str,
+    start_ts: float,
+    table: str,
+    expected_before: float,
+    expected_after: float,
+    tolerance: float,
+) -> tuple[str, float | None]:
+    """Poll DB after recorder sync until expected_after appears or window expires.
+
+    Returns ("after", actual), ("before", actual), or ("ambiguous", actual_or_none).
+    """
+    deadline = asyncio.get_running_loop().time() + _commit_wait_seconds(hass)
+    while True:
+        try:
+            current = await async_read_statistic_point(
+                hass,
+                statistic_id=statistic_id,
+                start_ts=start_ts,
+                table=table,
+            )
+        except Exception:
+            return "ambiguous", None
+
+        if current is None or current.sum is None:
+            return "ambiguous", None
+        if abs(current.sum - expected_after) <= tolerance:
+            return "after", current.sum
+        if abs(current.sum - expected_before) > tolerance:
+            return "ambiguous", current.sum
+
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            return "before", current.sum
+        await asyncio.sleep(min(COMMIT_POLL_INTERVAL_SECONDS, remaining))
+
+
 async def _read_required_sum(
     hass: HomeAssistant,
     *,
@@ -829,6 +879,19 @@ async def _execute_fix_locked(
                     )
 
             if update_state and change.new_state is not None:
+                # Persist state write intent & expected before/after values BEFORE touching DB
+                entry = BackupEntry(
+                    **{
+                        **entry.__dict__,
+                        "state_pending_op": "fix_state",
+                        "expected_before_state": change.old_state,
+                        "expected_after_state": change.new_state,
+                        "state_status": "pending",
+                    }
+                )
+                applied_entries[idx] = entry
+                await _persist_fix_progress()
+
                 updated_rows = await async_update_statistic_state(
                     hass,
                     statistic_id=change.statistic_id,
@@ -837,7 +900,14 @@ async def _execute_fix_locked(
                     table=change.table,
                 )
                 if updated_rows == 0:
-                    entry = BackupEntry(**{**entry.__dict__, "state_applied": False})
+                    entry = BackupEntry(
+                        **{
+                            **entry.__dict__,
+                            "state_applied": False,
+                            "state_pending_op": None,
+                            "state_status": "idle",
+                        }
+                    )
                     applied_entries[idx] = entry
                     await _persist_fix_progress()
                     raise ServiceValidationError(
@@ -845,7 +915,14 @@ async def _execute_fix_locked(
                         f"{change.local_time}; repair did not complete (sum_applied "
                         "preserved for safe undo)."
                     )
-                entry = BackupEntry(**{**entry.__dict__, "state_applied": True})
+                entry = BackupEntry(
+                    **{
+                        **entry.__dict__,
+                        "state_applied": True,
+                        "state_pending_op": None,
+                        "state_status": "applied",
+                    }
+                )
                 applied_entries[idx] = entry
                 await _persist_fix_progress()
     except asyncio.CancelledError:
@@ -1022,17 +1099,9 @@ async def _execute_undo_locked(
                 and not entry.sum_applied
                 and not entry.sum_reverted
             ):
-                current = await async_read_statistic_point(
-                    hass,
-                    statistic_id=entry.statistic_id,
-                    start_ts=entry.start_ts,
-                    table=entry.table,
-                )
                 tol = _sum_tolerance(entry.applied_adjustment)
                 if (
-                    current is None
-                    or current.sum is None
-                    or entry.expected_before_sum is None
+                    entry.expected_before_sum is None
                     or entry.expected_after_sum is None
                 ):
                     entry = BackupEntry(**{**entry.__dict__, "sum_state": "ambiguous"})
@@ -1040,9 +1109,18 @@ async def _execute_undo_locked(
                     await _persist_undo_progress()
                     raise ServiceValidationError(
                         f"Cannot resolve pending fix_sum for {entry.statistic_id} "
-                        f"at {entry.start_ts}: database state is unreadable or incomplete."
+                        f"at {entry.start_ts}: expected sums missing."
                     )
-                if abs(current.sum - entry.expected_after_sum) <= tol:
+                outcome, actual_sum = await _poll_sum_resolution(
+                    hass,
+                    statistic_id=entry.statistic_id,
+                    start_ts=entry.start_ts,
+                    table=entry.table,
+                    expected_before=entry.expected_before_sum,
+                    expected_after=entry.expected_after_sum,
+                    tolerance=tol,
+                )
+                if outcome == "after":
                     entry = BackupEntry(
                         **{
                             **entry.__dict__,
@@ -1053,7 +1131,7 @@ async def _execute_undo_locked(
                     )
                     progress_entries[idx] = entry
                     await _persist_undo_progress()
-                elif abs(current.sum - entry.expected_before_sum) <= tol:
+                elif outcome == "before":
                     entry = BackupEntry(
                         **{
                             **entry.__dict__,
@@ -1070,7 +1148,7 @@ async def _execute_undo_locked(
                     await _persist_undo_progress()
                     raise ServiceValidationError(
                         f"Ambiguous pending fix_sum for {entry.statistic_id} "
-                        f"at {entry.start_ts}: actual={current.sum:.8g}, "
+                        f"at {entry.start_ts}: actual={actual_sum}, "
                         f"expected_before={entry.expected_before_sum:.8g}, "
                         f"expected_after={entry.expected_after_sum:.8g}. Refusing blind undo."
                     )
@@ -1079,17 +1157,9 @@ async def _execute_undo_locked(
                 and entry.sum_applied
                 and not entry.sum_reverted
             ):
-                current = await async_read_statistic_point(
-                    hass,
-                    statistic_id=entry.statistic_id,
-                    start_ts=entry.start_ts,
-                    table=entry.table,
-                )
                 tol = _sum_tolerance(entry.applied_adjustment)
                 if (
-                    current is None
-                    or current.sum is None
-                    or entry.expected_before_sum is None
+                    entry.expected_before_sum is None
                     or entry.expected_after_sum is None
                 ):
                     entry = BackupEntry(**{**entry.__dict__, "sum_state": "ambiguous"})
@@ -1097,9 +1167,18 @@ async def _execute_undo_locked(
                     await _persist_undo_progress()
                     raise ServiceValidationError(
                         f"Cannot resolve pending undo_sum for {entry.statistic_id} "
-                        f"at {entry.start_ts}: database state is unreadable or incomplete."
+                        f"at {entry.start_ts}: expected sums missing."
                     )
-                if abs(current.sum - entry.expected_after_sum) <= tol:
+                outcome, actual_sum = await _poll_sum_resolution(
+                    hass,
+                    statistic_id=entry.statistic_id,
+                    start_ts=entry.start_ts,
+                    table=entry.table,
+                    expected_before=entry.expected_before_sum,
+                    expected_after=entry.expected_after_sum,
+                    tolerance=tol,
+                )
+                if outcome == "after":
                     entry = BackupEntry(
                         **{
                             **entry.__dict__,
@@ -1110,7 +1189,7 @@ async def _execute_undo_locked(
                     )
                     progress_entries[idx] = entry
                     await _persist_undo_progress()
-                elif abs(current.sum - entry.expected_before_sum) <= tol:
+                elif outcome == "before":
                     entry = BackupEntry(
                         **{
                             **entry.__dict__,
@@ -1126,9 +1205,112 @@ async def _execute_undo_locked(
                     await _persist_undo_progress()
                     raise ServiceValidationError(
                         f"Ambiguous pending undo_sum for {entry.statistic_id} "
-                        f"at {entry.start_ts}: actual={current.sum:.8g}, "
+                        f"at {entry.start_ts}: actual={actual_sum}, "
                         f"expected_before={entry.expected_before_sum:.8g}, "
                         f"expected_after={entry.expected_after_sum:.8g}. Refusing blind undo."
+                    )
+
+            # Also resolve any pending/ambiguous state write intent before mutating DB
+            if entry.state_pending_op == "fix_state" or (
+                entry.state_status in ("pending", "ambiguous")
+                and not entry.state_applied
+                and not entry.state_reverted
+            ):
+                current = await async_read_statistic_point(
+                    hass,
+                    statistic_id=entry.statistic_id,
+                    start_ts=entry.start_ts,
+                    table=entry.table,
+                )
+                if current is None:
+                    entry = BackupEntry(**{**entry.__dict__, "state_status": "ambiguous"})
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                    raise ServiceValidationError(
+                        f"Cannot resolve pending fix_state for {entry.statistic_id} "
+                        f"at {entry.start_ts}: statistic row missing."
+                    )
+                if _states_match(current.state, entry.expected_after_state):
+                    entry = BackupEntry(
+                        **{
+                            **entry.__dict__,
+                            "state_applied": True,
+                            "state_pending_op": None,
+                            "state_status": "applied",
+                        }
+                    )
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                elif _states_match(current.state, entry.expected_before_state):
+                    entry = BackupEntry(
+                        **{
+                            **entry.__dict__,
+                            "state_applied": False,
+                            "state_pending_op": None,
+                            "state_status": "idle",
+                        }
+                    )
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                else:
+                    entry = BackupEntry(**{**entry.__dict__, "state_status": "ambiguous"})
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                    raise ServiceValidationError(
+                        f"Ambiguous pending fix_state for {entry.statistic_id} "
+                        f"at {entry.start_ts}: actual={current.state}, "
+                        f"expected_before={entry.expected_before_state}, "
+                        f"expected_after={entry.expected_after_state}. Refusing blind overwrite."
+                    )
+            elif entry.state_pending_op == "undo_state" or (
+                entry.state_status in ("pending", "ambiguous")
+                and entry.state_applied
+                and not entry.state_reverted
+            ):
+                current = await async_read_statistic_point(
+                    hass,
+                    statistic_id=entry.statistic_id,
+                    start_ts=entry.start_ts,
+                    table=entry.table,
+                )
+                if current is None:
+                    entry = BackupEntry(**{**entry.__dict__, "state_status": "ambiguous"})
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                    raise ServiceValidationError(
+                        f"Cannot resolve pending undo_state for {entry.statistic_id} "
+                        f"at {entry.start_ts}: statistic row missing."
+                    )
+                if _states_match(current.state, entry.expected_after_state):
+                    entry = BackupEntry(
+                        **{
+                            **entry.__dict__,
+                            "state_reverted": True,
+                            "state_pending_op": None,
+                            "state_status": "reverted",
+                        }
+                    )
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                elif _states_match(current.state, entry.expected_before_state):
+                    entry = BackupEntry(
+                        **{
+                            **entry.__dict__,
+                            "state_pending_op": None,
+                            "state_status": "applied",
+                        }
+                    )
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                else:
+                    entry = BackupEntry(**{**entry.__dict__, "state_status": "ambiguous"})
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                    raise ServiceValidationError(
+                        f"Ambiguous pending undo_state for {entry.statistic_id} "
+                        f"at {entry.start_ts}: actual={current.state}, "
+                        f"expected_before={entry.expected_before_state}, "
+                        f"expected_after={entry.expected_after_state}. Refusing blind overwrite."
                     )
 
         # Phase 2 (LIFO MUTATION): revert newest timestamps first so earlier cumulative
@@ -1220,6 +1402,18 @@ async def _execute_undo_locked(
 
             # Step B: restore stored state (including original NULL/None!)
             if entry.state_applied and entry.state_updated and not entry.state_reverted:
+                entry = BackupEntry(
+                    **{
+                        **entry.__dict__,
+                        "state_pending_op": "undo_state",
+                        "expected_before_state": entry.new_state,
+                        "expected_after_state": entry.old_state,
+                        "state_status": "pending",
+                    }
+                )
+                progress_entries[idx] = entry
+                await _persist_undo_progress()
+
                 updated_rows = await async_update_statistic_state(
                     hass,
                     statistic_id=entry.statistic_id,
@@ -1228,11 +1422,21 @@ async def _execute_undo_locked(
                     table=entry.table,
                 )
                 if updated_rows == 0:
+                    entry = BackupEntry(**{**entry.__dict__, "state_status": "ambiguous"})
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
                     raise ServiceValidationError(
                         f"State row not found during undo for {entry.statistic_id} "
                         f"at {_format_local(entry.start_ts)}; backup not marked reverted."
                     )
-                entry = BackupEntry(**{**entry.__dict__, "state_reverted": True})
+                entry = BackupEntry(
+                    **{
+                        **entry.__dict__,
+                        "state_reverted": True,
+                        "state_pending_op": None,
+                        "state_status": "reverted",
+                    }
+                )
                 progress_entries[idx] = entry
                 await _persist_undo_progress()
 

@@ -526,6 +526,65 @@ def _notify_scan_preview(
     )
 
 
+async def _apply_and_verify_sum_change(
+    hass: HomeAssistant,
+    *,
+    statistic_id: str,
+    start_ts: float,
+    adjustment: float,
+    unit_of_measurement: str | None,
+    table: str,
+    tolerance: float = 0.01,
+) -> None:
+    """Apply a sum adjustment and verify the actual DB value against before + delta.
+
+    Reading the actual pre-write `sum` guarantees exact verification even when
+    multiple earlier or overlapping adjustments affected the same statistic.
+    Raises ServiceValidationError on missing rows, NULL sums, or write mismatches
+    (including silent no-op recorder calls).
+    """
+    before = await async_read_statistic_point(
+        hass,
+        statistic_id=statistic_id,
+        start_ts=start_ts,
+        table=table,
+    )
+    if before is None or before.sum is None:
+        raise ServiceValidationError(
+            f"Cannot verify sum adjustment for {statistic_id} at {start_ts}: "
+            "statistic row missing or sum is NULL."
+        )
+
+    apply_sum_adjustment(
+        hass,
+        statistic_id=statistic_id,
+        start_ts=start_ts,
+        adjustment=adjustment,
+        unit_of_measurement=unit_of_measurement,
+    )
+    await async_wait_recorder(hass)
+
+    after = await async_read_statistic_point(
+        hass,
+        statistic_id=statistic_id,
+        start_ts=start_ts,
+        table=table,
+    )
+    if after is None or after.sum is None:
+        raise ServiceValidationError(
+            f"Post-write verification failed for {statistic_id} at {start_ts}: "
+            "statistic row missing or sum is NULL after adjustment."
+        )
+
+    expected = before.sum + adjustment
+    if abs(after.sum - expected) > tolerance:
+        raise ServiceValidationError(
+            f"Sum adjustment did not persist for {statistic_id} at {start_ts}: "
+            f"before={before.sum:.6g}, delta={adjustment:.6g}, "
+            f"expected={expected:.6g}, actual={after.sum:.6g}."
+        )
+
+
 def _get_mutation_lock(hass: HomeAssistant) -> asyncio.Lock:
     """Return a per-instance asyncio.Lock serializing fix/undo DB mutations."""
     domain_data = hass.data.setdefault(DOMAIN, {})
@@ -648,14 +707,15 @@ async def _execute_fix_locked(
         for idx, change in enumerate(plan):
             entry = applied_entries[idx]
             if abs(change.adjustment) > 0:
-                apply_sum_adjustment(
+                await _apply_and_verify_sum_change(
                     hass,
                     statistic_id=change.statistic_id,
                     start_ts=change.start_ts,
                     adjustment=change.adjustment,
                     unit_of_measurement=change.unit_of_measurement,
+                    table=change.table,
                 )
-                # Persist sum_applied IMMEDIATELY before attempting state update
+                # Persist sum_applied ONLY AFTER verified DB write, BEFORE state update
                 entry = BackupEntry(**{**entry.__dict__, "sum_applied": True})
                 applied_entries[idx] = entry
                 await _persist_fix_progress()
@@ -676,26 +736,6 @@ async def _execute_fix_locked(
                 entry = BackupEntry(**{**entry.__dict__, "state_applied": state_applied})
                 applied_entries[idx] = entry
                 await _persist_fix_progress()
-
-        await async_wait_recorder(hass)
-
-        # Verify actual DB sum values after the recorder queue barrier
-        for entry in applied_entries:
-            if entry.sum_applied and entry.old_sum is not None:
-                actual = await async_read_statistic_point(
-                    hass,
-                    statistic_id=entry.statistic_id,
-                    start_ts=entry.start_ts,
-                    table=entry.table,
-                )
-                if actual is not None and actual.sum is not None:
-                    expected_sum = entry.old_sum + entry.applied_adjustment
-                    if abs(actual.sum - expected_sum) > 0.01:
-                        warnings.append(
-                            f"Post-write check mismatch for {entry.statistic_id} "
-                            f"at {entry.start_ts}: expected sum {expected_sum:.6g}, "
-                            f"got {actual.sum:.6g}."
-                        )
     except Exception as err:
         # Progress for every completed sub-step is already persisted atomically
         await _persist_fix_progress()
@@ -846,20 +886,21 @@ async def _execute_undo_locked(
             if entry.reverted:
                 continue
 
-            # Step A: revert cumulative sum (if applied and not yet reverted)
+            # Step A: revert cumulative sum (ONLY mark sum_reverted after DB verification)
             if (
                 entry.sum_applied
                 and not entry.sum_reverted
                 and abs(entry.applied_adjustment) > 0
             ):
-                apply_sum_adjustment(
+                await _apply_and_verify_sum_change(
                     hass,
                     statistic_id=entry.statistic_id,
                     start_ts=entry.start_ts,
                     adjustment=-entry.applied_adjustment,
                     unit_of_measurement=entry.unit_of_measurement,
+                    table=entry.table,
                 )
-                # Persist sum_reverted IMMEDIATELY so a retry after state failure never double-inverts
+                # Persist sum_reverted IMMEDIATELY after verified DB write
                 entry = BackupEntry(**{**entry.__dict__, "sum_reverted": True})
                 progress_entries[idx] = entry
                 await _persist_undo_progress()
@@ -874,9 +915,9 @@ async def _execute_undo_locked(
                     table=entry.table,
                 )
                 if updated_rows == 0:
-                    warnings.append(
+                    raise ServiceValidationError(
                         f"State row not found during undo for {entry.statistic_id} "
-                        f"at {_format_local(entry.start_ts)}."
+                        f"at {_format_local(entry.start_ts)}; backup not marked reverted."
                     )
                 entry = BackupEntry(**{**entry.__dict__, "state_reverted": True})
                 progress_entries[idx] = entry
@@ -885,25 +926,6 @@ async def _execute_undo_locked(
             entry = BackupEntry(**{**entry.__dict__, "reverted": True})
             progress_entries[idx] = entry
             await _persist_undo_progress()
-
-        await async_wait_recorder(hass)
-
-        # Verify restored DB sum values after the recorder queue barrier
-        for entry in progress_entries:
-            if entry.sum_applied and entry.old_sum is not None:
-                actual = await async_read_statistic_point(
-                    hass,
-                    statistic_id=entry.statistic_id,
-                    start_ts=entry.start_ts,
-                    table=entry.table,
-                )
-                if actual is not None and actual.sum is not None:
-                    if abs(actual.sum - entry.old_sum) > 0.01:
-                        warnings.append(
-                            f"Post-undo check mismatch for {entry.statistic_id} "
-                            f"at {entry.start_ts}: expected sum {entry.old_sum:.6g}, "
-                            f"got {actual.sum:.6g}."
-                        )
     except Exception as err:
         await _persist_undo_progress()
         await hass.async_add_executor_job(_update_backup_state, hass, backup_dir)

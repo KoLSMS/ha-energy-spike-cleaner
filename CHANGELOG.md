@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0-beta.6 (HA 2027.1 Beta compatibility)
+
+- Added strict `_apply_and_verify_sum_change(...)` that reads the actual DB `sum` **before** each adjustment and verifies `after.sum == before.sum + delta` after `async_wait_recorder(hass)` — guaranteeing exact verification across multiple/overlapping edits on the same statistic and rejecting silent no-op writes, missing rows, and `NULL` sums.
+- `sum_applied` / `sum_reverted` are now persisted **only after** the database value is actually verified.
+- Missing `state` rows (`updated_rows == 0`) during `undo` now raise `ServiceValidationError` instead of silently marking the backup reverted or deleting it.
+- Upgraded `tests/test_services_flow.py` to a stateful in-memory recorder that propagates `sum`, adding regression tests for silent no-op writes, multiple cumulative spikes + full undo, and missing state rows with `delete_after_undo=True`.
+
 ## 1.6.0-beta.5 (HA 2027.1 Beta compatibility)
 
 - Added split per-sub-step undo flags (`sum_reverted`, `state_reverted`) in `BackupEntry` (backwards-compatible with older snapshots).

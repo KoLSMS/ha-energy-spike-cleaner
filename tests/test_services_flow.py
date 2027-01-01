@@ -84,10 +84,14 @@ def _patch_recorder(
         state_calls.append(kwargs)
         return 1
 
+    async def _fake_wait(_hass):
+        return None
+
     monkeypatch.setattr(svc, "async_list_sum_statistics", _fake_list_sum)
     monkeypatch.setattr(svc, "async_load_statistics_series", _fake_load)
     monkeypatch.setattr(svc, "apply_sum_adjustment", _fake_adjust)
     monkeypatch.setattr(svc, "async_update_statistic_state", _fake_update_state)
+    monkeypatch.setattr(svc, "async_wait_recorder", _fake_wait)
     monkeypatch.setattr(svc, "async_dispatcher_send", lambda *_args, **_kwargs: None)
     return sum_calls, state_calls
 

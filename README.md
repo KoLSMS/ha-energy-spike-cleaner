@@ -28,7 +28,8 @@ Home Assistant's built-in *Developer Tools → Statistics* UI only lets you edit
 - **Batch scanning** across explicit `statistic_ids` or automatically across every sensor configured in your **Energy Dashboard** — supports both the `v1` (`<= 2026.12`) and `v2` (`>= 2027.1`) schemas, including electricity, gas, water, heat, and directional battery statistics (while skipping `stat_soc`, `electricity`/`home`, and `fixed_costs`).
 - **Unit-agnostic:** Works on any cumulative `has_sum` statistic (`kWh`, `Wh`, `m³`, `L`, …) in its native unit from `statistics_meta`.
 - **Dry-run by default:** Both `fix` and `undo` default to `dry_run: true`, returning exact timestamps, old values, deltas, and proposed adjustments before anything is written.
-- **Atomic JSON backups & undo:** Every write creates an atomic snapshot under `/config/.storage/energy_spike_cleaner/backups/` first (automatically included in Home Assistant backups). If the backup fails, the database is untouched.
+- **Atomic JSON backups & crash-safe undo:** Every write creates an atomic snapshot under `/config/.storage/energy_spike_cleaner/backups/` first (automatically included in Home Assistant backups). If the backup fails, the database is untouched. Each `sum` and `state` write persists a pending intent with expected before/after values beforehand, verifies the committed result with strict `1e-7` precision (polling across recorder `commit_interval`), handles `asyncio.CancelledError` with shielded in-flight state tasks, and never prunes or deletes unresolved (`pending`/`ambiguous`) backups.
+- **Safe two-phase LIFO undo & conflict protection:** Before any undo mutation runs, Phase 1 synchronizes the recorder and checks all pending/ambiguous entries **and** all regularly applied `sum` and `state` rows against the database (including `NULL` states and cumulative offsets). If an external edit changed a row, undo aborts safely instead of overwriting it. Phase 2 reverts newest timestamps first (LIFO).
 - **Safe recorder API:** Uses Home Assistant's `async_adjust_statistics` for consistent `sum` propagation across `statistics` and `statistics_short_term`, plus an optional `update_state` flag to smooth the stored `state` column as well.
 
 ## Features
@@ -89,7 +90,7 @@ Configure default rules through a **two-step setup wizard** with **Back** naviga
 |---|---|---|
 | `energy_spike_cleaner.scan` | Only | Scan selected sensors (or all Energy Dashboard sensors) and return `anomalies` + `preview_plan`. Supports optional `anomaly_types` filter. |
 | `energy_spike_cleaner.fix` | Optional | Preview (`dry_run: true`, default) or apply adjustments with an automatic atomic backup. Supports selective `targets` and `anomaly_types`. |
-| `energy_spike_cleaner.undo` | Optional | Preview (`dry_run: true`, default) or revert a previous repair by `backup_id` (warns if newer overlapping backups exist). |
+| `energy_spike_cleaner.undo` | Optional | Preview (`dry_run: true`, default) or revert a previous repair by `backup_id`. Runs a two-phase read-only conflict & recovery check before any mutation, reverts newest timestamps first (LIFO), blocks double undo, and protects unresolved or overlapping backups from deletion. |
 | `energy_spike_cleaner.list_backups` | Only | List stored atomic JSON backups sorted newest first. |
 
 ### Example: Dry-run scan across the Energy Dashboard

@@ -2,10 +2,17 @@
 
 ## 1.6.0-beta.6 (HA 2027.1 Beta compatibility)
 
-- Added strict `_apply_and_verify_sum_change(...)` that reads the actual DB `sum` **before** each adjustment and verifies `after.sum == before.sum + delta` after `async_wait_recorder(hass)` — guaranteeing exact verification across multiple/overlapping edits on the same statistic and rejecting silent no-op writes, missing rows, and `NULL` sums.
-- `sum_applied` / `sum_reverted` are now persisted **only after** the database value is actually verified.
-- Missing `state` rows (`updated_rows == 0`) during `undo` now raise `ServiceValidationError` instead of silently marking the backup reverted or deleting it.
-- Upgraded `tests/test_services_flow.py` to a stateful in-memory recorder that propagates `sum`, adding regression tests for silent no-op writes, multiple cumulative spikes + full undo, and missing state rows with `delete_after_undo=True`.
+- Added strict `1e-7` sum verification (`min(1e-7, abs(adjustment) / 100.0)`) after `async_wait_recorder(hass)` with bounded polling across recorder `commit_interval` so delayed SQLite commits are not misclassified as no-ops and tiny no-ops (e.g. `-0.005 kWh`) are reliably rejected.
+- Persisted explicit pending write intents **before** every `sum` and `state` write (for both `fix` and `undo`), storing expected before/after values (`pending_op`, `expected_before_sum`, `expected_after_sum`, `sum_state`, `state_pending_op`, `expected_before_state`, `expected_after_state`, `state_status`) in a backwards-compatible format.
+- Added **two-phase LIFO undo**:
+  - Phase 0 waits for shielded in-flight state update tasks and the recorder queue.
+  - Phase 1 (read-only) resolves all `pending`/`ambiguous` `sum` (with commit-window polling) and `state` entries (`NULL`-safe) **and** performs conflict checks on regularly applied rows before any mutation runs — never overwriting external edits.
+  - Restores post-fix sum expectations cleanly when a failed `undo_sum` resolves as not executed, preventing false conflicts on retry.
+  - Phase 2 reverts entries newest-first (`start_ts` descending) so earlier undos do not shift cumulative sums of later entries.
+- Missing `state` rows (`updated_rows == 0`) now fail loudly during both `fix` (preserving `sum_applied=True` for safe undo) and `undo` (never marking reverted or deleting backups).
+- Handled `asyncio.CancelledError` explicitly to persist progress atomically and wrapped in-flight state updates in `asyncio.shield` so repeated cancellation cannot abort active DB writers.
+- Protected backups with unresolved (`pending`/`ambiguous`) entries from `prune_backups` and `delete_after_undo`, and skipped deletion when newer active overlapping backups exist.
+- Expanded `tests/test_services_flow.py` to 48 passing tests across both HA `2026.12.4` and HA `2027.1.0b0` (covering tiny `-0.005` no-ops, commit delay polling, multi-entry ambiguous recovery, cancellation during/after state writes, shielded waiters, external conflicts on regular undo, failed `undo_sum` retry, and prune protection).
 
 ## 1.6.0-beta.5 (HA 2027.1 Beta compatibility)
 

@@ -320,8 +320,7 @@ def test_partial_fix_failure_only_reverts_applied_entries(
     assert b.entries[1].state_applied is False
 
     # Restore cleanly: undo must ONLY invert the first applied entry
-    sum_calls.clear()
-    _patch_recorder(monkeypatch, _sample_series())
+    sum_calls, _state_calls = _patch_recorder(monkeypatch, _sample_series())
     undone = asyncio.run(
         svc._execute_undo_internal(hass, tmp_path, backup_id=b.backup_id, dry_run=False)
     )
@@ -375,8 +374,7 @@ def test_partial_undo_failure_saves_progress_and_retry_skips_reverted(
     assert after_fail.entries[1].reverted is False
 
     # Retry succeeds and ONLY reverts the second entry (never double-inverts entry 0)
-    sum_calls.clear()
-    _patch_recorder(monkeypatch, _sample_series())
+    sum_calls, _state_calls = _patch_recorder(monkeypatch, _sample_series())
     retry_res = asyncio.run(
         svc._execute_undo_internal(hass, tmp_path, backup_id=backup_id, dry_run=False)
     )

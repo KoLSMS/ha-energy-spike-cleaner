@@ -125,7 +125,15 @@ def mark_backup_reverted(
     record = load_backup(backup_dir, backup_id)
     reverted_dt = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     updated_entries = [
-        BackupEntry(**{**entry.__dict__, "reverted": True}) for entry in record.entries
+        BackupEntry(
+            **{
+                **entry.__dict__,
+                "reverted": True,
+                "sum_reverted": True,
+                "state_reverted": True,
+            }
+        )
+        for entry in record.entries
     ]
     updated = BackupRecord(
         schema_version=record.schema_version,

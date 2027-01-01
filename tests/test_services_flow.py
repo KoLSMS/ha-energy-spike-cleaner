@@ -87,11 +87,15 @@ def _patch_recorder(
     async def _fake_wait(_hass):
         return None
 
+    async def _fake_read_point(_hass, **_kwargs):
+        return None
+
     monkeypatch.setattr(svc, "async_list_sum_statistics", _fake_list_sum)
     monkeypatch.setattr(svc, "async_load_statistics_series", _fake_load)
     monkeypatch.setattr(svc, "apply_sum_adjustment", _fake_adjust)
     monkeypatch.setattr(svc, "async_update_statistic_state", _fake_update_state)
     monkeypatch.setattr(svc, "async_wait_recorder", _fake_wait)
+    monkeypatch.setattr(svc, "async_read_statistic_point", _fake_read_point)
     monkeypatch.setattr(svc, "async_dispatcher_send", lambda *_args, **_kwargs: None)
     return sum_calls, state_calls
 
@@ -381,3 +385,149 @@ def test_partial_undo_failure_saves_progress_and_retry_skips_reverted(
     assert retry_res["restored"] is True
     assert len(sum_calls) == 1
     assert sum_calls[0]["start_ts"] == after_fail.entries[1].start_ts
+
+
+def test_intra_entry_fix_state_failure_persists_sum_applied_and_undo_restores_sum(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reproduces Bug 1: sum succeeds, state fails on the SAME entry."""
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    sum_calls, state_calls = _patch_recorder(monkeypatch, _sample_series())
+
+    async def _fail_state(_hass, **_kwargs):
+        raise RuntimeError("simulated state write failure")
+
+    monkeypatch.setattr(svc, "async_update_statistic_state", _fail_state)
+
+    with pytest.raises(ServiceValidationError, match="Repair failed partway through"):
+        asyncio.run(
+            svc._execute_fix_internal(
+                hass,
+                tmp_path,
+                {
+                    ATTR_STATISTIC_IDS: ["sensor.plug"],
+                    ATTR_DRY_RUN: False,
+                    ATTR_UPDATE_STATE: True,
+                    ATTR_ANOMALY_TYPES: [ANOMALY_THRESHOLD],
+                },
+            )
+        )
+
+    assert len(sum_calls) == 1
+    backup = list_backups(tmp_path)[0]
+    assert backup.entries[0].sum_applied is True
+    assert backup.entries[0].state_applied is False
+
+    # Undo must revert the sum (+1000) and NOT touch state
+    sum_calls, state_calls = _patch_recorder(monkeypatch, _sample_series())
+    undone = asyncio.run(
+        svc._execute_undo_internal(
+            hass, tmp_path, backup_id=backup.backup_id, dry_run=False
+        )
+    )
+    assert undone["restored"] is True
+    assert len(sum_calls) == 1
+    assert sum_calls[0]["adjustment"] == 1000.0
+    assert state_calls == []
+
+
+def test_intra_entry_undo_state_failure_persists_sum_reverted_and_retry_is_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reproduces Bug 2: undo sum succeeds, undo state fails on the SAME entry."""
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    _patch_recorder(monkeypatch, _sample_series())
+
+    fix_res = asyncio.run(
+        svc._execute_fix_internal(
+            hass,
+            tmp_path,
+            {
+                ATTR_STATISTIC_IDS: ["sensor.plug"],
+                ATTR_DRY_RUN: False,
+                ATTR_UPDATE_STATE: True,
+                ATTR_ANOMALY_TYPES: [ANOMALY_THRESHOLD],
+            },
+        )
+    )
+    backup_id = fix_res["backup_id"]
+
+    # Inject state restore failure on undo after sum restore succeeds
+    sum_calls, _state_calls = _patch_recorder(monkeypatch, _sample_series())
+
+    async def _fail_state(_hass, **_kwargs):
+        raise RuntimeError("simulated undo state failure")
+
+    monkeypatch.setattr(svc, "async_update_statistic_state", _fail_state)
+
+    with pytest.raises(ServiceValidationError, match="Undo failed partway through"):
+        asyncio.run(
+            svc._execute_undo_internal(hass, tmp_path, backup_id=backup_id, dry_run=False)
+        )
+
+    assert len(sum_calls) == 1
+    after_fail = load_backup(tmp_path, backup_id)
+    assert after_fail.is_reverted is False
+    assert after_fail.entries[0].sum_reverted is True
+    assert after_fail.entries[0].state_reverted is False
+    assert after_fail.entries[0].reverted is False
+
+    # Retry undo: MUST NOT call apply_sum_adjustment a second time; only restores state
+    sum_calls, state_calls = _patch_recorder(monkeypatch, _sample_series())
+    retry = asyncio.run(
+        svc._execute_undo_internal(hass, tmp_path, backup_id=backup_id, dry_run=False)
+    )
+    assert retry["restored"] is True
+    assert sum_calls == []
+    assert len(state_calls) == 1
+    assert state_calls[0]["new_state"] == 1010.0
+
+
+def test_undo_restores_none_state_and_warns_when_state_row_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from custom_components.energy_spike_cleaner.backup import create_backup
+    from custom_components.energy_spike_cleaner.models import BackupEntry
+
+    hass = _FakeHass()
+    sum_calls, state_calls = _patch_recorder(monkeypatch, _sample_series())
+
+    async def _missing_row(_hass, **kwargs):
+        state_calls.append(kwargs)
+        return 0
+
+    monkeypatch.setattr(svc, "async_update_statistic_state", _missing_row)
+
+    backup = create_backup(
+        tmp_path,
+        strategy="remove_spike",
+        update_state=True,
+        entries=[
+            BackupEntry(
+                statistic_id="sensor.plug",
+                table="statistics",
+                unit_of_measurement="kWh",
+                start_ts=1_760_003_600.0,
+                old_state=None,
+                new_state=10.0,
+                old_sum=110.0,
+                applied_adjustment=-100.0,
+                state_updated=True,
+                sum_applied=True,
+                state_applied=True,
+            )
+        ],
+    )
+
+    res = asyncio.run(
+        svc._execute_undo_internal(hass, tmp_path, backup_id=backup.backup_id, dry_run=False)
+    )
+    assert res["restored"] is True
+    assert len(sum_calls) == 1
+    assert len(state_calls) == 1
+    assert state_calls[0]["new_state"] is None
+    assert any("State row not found during undo" in w for w in res["warnings"])

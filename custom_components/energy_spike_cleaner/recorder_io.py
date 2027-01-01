@@ -166,12 +166,12 @@ async def async_update_statistic_state(
     *,
     statistic_id: str,
     start_ts: float,
-    new_state: float,
+    new_state: float | None,
     table: str = TABLE_STATISTICS,
 ) -> int:
     """Update the `state` column of a single statistic row by statistic_id and start_ts.
 
-    Returns the number of updated rows (0 or 1).
+    Supports restoring `None` (NULL). Returns the number of updated rows (0 or 1).
     """
     instance = get_instance(hass)
     stat_model = _model_for_table(table)
@@ -198,3 +198,42 @@ async def async_update_statistic_state(
             return int(updated or 0)
 
     return await instance.async_add_executor_job(_update)
+
+
+async def async_read_statistic_point(
+    hass: HomeAssistant,
+    *,
+    statistic_id: str,
+    start_ts: float,
+    table: str = TABLE_STATISTICS,
+) -> StatPoint | None:
+    """Read a single statistic row directly from the recorder DB for post-write checks."""
+    instance = get_instance(hass)
+    stat_model = _model_for_table(table)
+
+    def _query() -> StatPoint | None:
+        with session_scope(hass=hass, read_only=True) as session:
+            meta = (
+                session.query(StatisticsMeta.id)
+                .filter(StatisticsMeta.statistic_id == statistic_id)
+                .one_or_none()
+            )
+            if meta is None:
+                return None
+            row = (
+                session.query(stat_model.start_ts, stat_model.state, stat_model.sum)
+                .filter(
+                    stat_model.metadata_id == int(meta[0]),
+                    stat_model.start_ts == start_ts,
+                )
+                .one_or_none()
+            )
+            if row is None:
+                return None
+            return StatPoint(
+                start_ts=float(row[0]),
+                state=float(row[1]) if row[1] is not None else None,
+                sum=float(row[2]) if row[2] is not None else None,
+            )
+
+    return await instance.async_add_executor_job(_query)

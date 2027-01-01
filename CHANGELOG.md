@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.0-beta.5 (HA 2027.1 Beta compatibility)
+
+- Added split per-sub-step undo flags (`sum_reverted`, `state_reverted`) in `BackupEntry` (backwards-compatible with older snapshots).
+- Persisted `sum_applied`, `state_applied`, `sum_reverted`, and `state_reverted` **immediately and atomically after each individual sub-step**, fixing both intra-entry partial-failure bugs where a state write failure left sum progress unrecorded or caused double sum inversion on retry.
+- Added per-instance `asyncio.Lock` serializing concurrent `fix`/`undo` DB mutations.
+- Enabled restoring original `state=None` (NULL) values during undo and added warnings when `updated_rows == 0` during undo state restore.
+- Added `async_read_statistic_point` post-write / post-undo DB sum verification after `async_wait_recorder(hass)`.
+- Added targeted regression tests for both reproduced intra-entry bugs plus `old_state=None` and missing-row warnings.
+
 ## 1.6.0-beta.4 (HA 2027.1 Beta compatibility)
 
 - Added per-entry progress flags (`sum_applied`, `state_applied`, `reverted`) in `BackupEntry` (backwards-compatible with older snapshots).

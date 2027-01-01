@@ -16,6 +16,7 @@ from custom_components.energy_spike_cleaner.backup import (
     create_backup,
     list_backups,
     load_backup,
+    prune_backups,
 )
 from custom_components.energy_spike_cleaner.const import (
     ANOMALY_NEGATIVE_JUMP,
@@ -565,3 +566,279 @@ def test_missing_row_and_null_sum_fail_without_deleting_backup(
     assert after.is_reverted is False
     assert after.entries[0].sum_reverted is True
     assert after.entries[0].state_reverted is False
+
+
+def test_tiny_0005_noop_sum_adjustment_fails_strict_tolerance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """10 / 10.005 / 10.005 / 10.005 with -0.005 no-op MUST fail and never become 10.010."""
+    base_ts = 1_760_000_000.0
+    store = {
+        "sensor.plug": StatisticSeries(
+            statistic_id="sensor.plug",
+            unit_of_measurement="kWh",
+            has_sum=True,
+            points=[
+                StatPoint(start_ts=base_ts, state=10.0, sum=10.0),
+                StatPoint(start_ts=base_ts + 3600.0, state=10.005, sum=10.005),
+                StatPoint(start_ts=base_ts + 7200.0, state=10.005, sum=10.005),
+                StatPoint(start_ts=base_ts + 10800.0, state=10.005, sum=10.005),
+            ],
+        )
+    }
+    hass = _FakeHass(
+        {
+            CONF_OUTLIER_ENABLED: False,
+            CONF_SENSOR_OVERRIDES: {"sensor.plug": 0.001},
+        }
+    )
+    _patch_recorder(monkeypatch, store)
+    monkeypatch.setattr(svc, "apply_sum_adjustment", lambda *_a, **_kw: None)
+
+    with pytest.raises(ServiceValidationError, match="did not persist"):
+        asyncio.run(
+            svc._execute_fix_internal(
+                hass,
+                tmp_path,
+                {
+                    ATTR_STATISTIC_IDS: ["sensor.plug"],
+                    ATTR_DRY_RUN: False,
+                    ATTR_UPDATE_STATE: True,
+                    ATTR_ANOMALY_TYPES: [ANOMALY_THRESHOLD],
+                    "epsilon": 0.0001,
+                },
+            )
+        )
+
+    backup = list_backups(tmp_path)[0]
+    assert backup.entries[0].sum_applied is False
+    assert backup.entries[0].sum_state == "idle"
+    assert backup.entries[0].pending_op is None
+    assert [p.sum for p in store["sensor.plug"].points] == [10.0, 10.005, 10.005, 10.005]
+
+    sum_calls, _state_calls = _patch_recorder(monkeypatch, store)
+    undone = asyncio.run(
+        svc._execute_undo_internal(hass, tmp_path, backup_id=backup.backup_id, dry_run=False)
+    )
+    assert undone["restored"] is True
+    assert sum_calls == []
+    assert [p.sum for p in store["sensor.plug"].points] == [10.0, 10.005, 10.005, 10.005]
+
+
+def test_crash_after_fix_write_marks_ambiguous_and_undo_resolves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Post-write read failure after fix leaves pending_op='fix_sum'; undo resolves cleanly."""
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    store = _sample_series()
+    _patch_recorder(monkeypatch, store)
+
+    real_read = svc.async_read_statistic_point
+    calls = {"n": 0}
+
+    async def _fail_second_read(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("DB temporarily unreadable after write")
+        return await real_read(*args, **kwargs)
+
+    monkeypatch.setattr(svc, "async_read_statistic_point", _fail_second_read)
+
+    with pytest.raises(ServiceValidationError, match="ambiguous"):
+        asyncio.run(
+            svc._execute_fix_internal(
+                hass,
+                tmp_path,
+                {
+                    ATTR_STATISTIC_IDS: ["sensor.plug"],
+                    ATTR_DRY_RUN: False,
+                    ATTR_UPDATE_STATE: True,
+                    ATTR_ANOMALY_TYPES: [ANOMALY_THRESHOLD],
+                },
+            )
+        )
+
+    backup = list_backups(tmp_path)[0]
+    assert backup.entries[0].pending_op == "fix_sum"
+    assert backup.entries[0].sum_state == "ambiguous"
+    assert backup.entries[0].expected_before_sum == 1010.0
+    assert backup.entries[0].expected_after_sum == 10.0
+    assert [p.sum for p in store["sensor.plug"].points] == [10.0, 10.0, 11.0, 10.5]
+
+    # DB is readable again -> undo resolves pending fix_sum and reverts cleanly once
+    sum_calls, _state_calls = _patch_recorder(monkeypatch, store)
+    undone = asyncio.run(
+        svc._execute_undo_internal(hass, tmp_path, backup_id=backup.backup_id, dry_run=False)
+    )
+    assert undone["restored"] is True
+    assert len(sum_calls) == 1
+    assert [p.sum for p in store["sensor.plug"].points] == [10.0, 1010.0, 1011.0, 1010.5]
+
+
+def test_crash_after_undo_write_resolves_without_double_inversion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Post-write read failure after undo leaves pending_op='undo_sum'; retry never double-inverts."""
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    store = _sample_series()
+    _patch_recorder(monkeypatch, store)
+
+    fix_res = asyncio.run(
+        svc._execute_fix_internal(
+            hass,
+            tmp_path,
+            {
+                ATTR_STATISTIC_IDS: ["sensor.plug"],
+                ATTR_DRY_RUN: False,
+                ATTR_UPDATE_STATE: True,
+                ATTR_ANOMALY_TYPES: [ANOMALY_THRESHOLD],
+            },
+        )
+    )
+    backup_id = fix_res["backup_id"]
+
+    _patch_recorder(monkeypatch, store)
+    real_read = svc.async_read_statistic_point
+    calls = {"n": 0}
+
+    async def _fail_second_read(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("DB temporarily unreadable after undo write")
+        return await real_read(*args, **kwargs)
+
+    monkeypatch.setattr(svc, "async_read_statistic_point", _fail_second_read)
+
+    with pytest.raises(ServiceValidationError, match="ambiguous"):
+        asyncio.run(
+            svc._execute_undo_internal(hass, tmp_path, backup_id=backup_id, dry_run=False)
+        )
+
+    after_fail = load_backup(tmp_path, backup_id)
+    assert after_fail.entries[0].pending_op == "undo_sum"
+    assert after_fail.entries[0].sum_state == "ambiguous"
+    assert [p.sum for p in store["sensor.plug"].points] == [10.0, 1010.0, 1011.0, 1010.5]
+
+    # Retry with DB readable -> must NOT call apply_sum_adjustment again!
+    sum_calls, _state_calls = _patch_recorder(monkeypatch, store)
+    retry = asyncio.run(
+        svc._execute_undo_internal(hass, tmp_path, backup_id=backup_id, dry_run=False)
+    )
+    assert retry["restored"] is True
+    assert sum_calls == []
+    assert [p.sum for p in store["sensor.plug"].points] == [10.0, 1010.0, 1011.0, 1010.5]
+
+
+def test_missing_state_row_during_fix_fails_and_preserves_sum_applied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hass = _FakeHass(
+        {CONF_OUTLIER_ENABLED: False, CONF_SENSOR_OVERRIDES: {"sensor.plug": 50.0}}
+    )
+    store = _sample_series()
+    _patch_recorder(monkeypatch, store)
+
+    async def _missing_state(_hass, **_kwargs):
+        return 0
+
+    monkeypatch.setattr(svc, "async_update_statistic_state", _missing_state)
+
+    with pytest.raises(ServiceValidationError, match="State row not found"):
+        asyncio.run(
+            svc._execute_fix_internal(
+                hass,
+                tmp_path,
+                {
+                    ATTR_STATISTIC_IDS: ["sensor.plug"],
+                    ATTR_DRY_RUN: False,
+                    ATTR_UPDATE_STATE: True,
+                    ATTR_ANOMALY_TYPES: [ANOMALY_THRESHOLD],
+                },
+            )
+        )
+
+    backup = list_backups(tmp_path)[0]
+    assert backup.entries[0].sum_applied is True
+    assert backup.entries[0].state_applied is False
+    assert [p.sum for p in store["sensor.plug"].points] == [10.0, 10.0, 11.0, 10.5]
+
+    sum_calls, state_calls = _patch_recorder(monkeypatch, store)
+    undone = asyncio.run(
+        svc._execute_undo_internal(hass, tmp_path, backup_id=backup.backup_id, dry_run=False)
+    )
+    assert undone["restored"] is True
+    assert len(sum_calls) == 1
+    assert state_calls == []
+    assert [p.sum for p in store["sensor.plug"].points] == [10.0, 1010.0, 1011.0, 1010.5]
+
+
+def test_ambiguous_backup_refuses_blind_undo_and_survives_prune(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hass = _FakeHass()
+    base_ts = 1_760_000_000.0
+    store = {
+        "sensor.plug": StatisticSeries(
+            statistic_id="sensor.plug",
+            unit_of_measurement="kWh",
+            has_sum=True,
+            points=[StatPoint(start_ts=base_ts + 3600.0, state=555.0, sum=555.0)],
+        )
+    }
+    sum_calls, _state_calls = _patch_recorder(monkeypatch, store)
+
+    ambiguous = create_backup(
+        tmp_path,
+        strategy="remove_spike",
+        update_state=False,
+        entries=[
+            BackupEntry(
+                statistic_id="sensor.plug",
+                table="statistics",
+                unit_of_measurement="kWh",
+                start_ts=base_ts + 3600.0,
+                old_state=1010.0,
+                new_state=10.0,
+                old_sum=1010.0,
+                applied_adjustment=-1000.0,
+                state_updated=False,
+                sum_applied=False,
+                state_applied=False,
+                pending_op="fix_sum",
+                expected_before_sum=1010.0,
+                expected_after_sum=10.0,
+                sum_state="ambiguous",
+            )
+        ],
+    )
+
+    with pytest.raises(ServiceValidationError, match="Ambiguous pending fix_sum"):
+        asyncio.run(
+            svc._execute_undo_internal(
+                hass,
+                tmp_path,
+                backup_id=ambiguous.backup_id,
+                dry_run=False,
+                delete_after_undo=True,
+            )
+        )
+
+    assert sum_calls == []
+    assert load_backup(tmp_path, ambiguous.backup_id).has_unresolved_entries is True
+    # Older unresolved backup must NOT be pruned when a newer backup exceeds max_count=1
+    from datetime import datetime, timedelta, timezone
+
+    create_backup(
+        tmp_path,
+        strategy="remove_spike",
+        update_state=False,
+        entries=[],
+        now=datetime.now(timezone.utc) + timedelta(minutes=5),
+    )
+    removed = prune_backups(tmp_path, max_count=1, max_age_days=1)
+    assert ambiguous.backup_id not in removed
+    assert load_backup(tmp_path, ambiguous.backup_id).has_unresolved_entries is True

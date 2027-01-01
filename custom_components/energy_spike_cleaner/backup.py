@@ -131,6 +131,8 @@ def mark_backup_reverted(
                 "reverted": True,
                 "sum_reverted": True,
                 "state_reverted": True,
+                "pending_op": None,
+                "sum_state": "reverted" if entry.sum_applied else entry.sum_state,
             }
         )
         for entry in record.entries
@@ -188,6 +190,9 @@ def prune_backups(
                     should_remove = True
             except ValueError:
                 pass
+        if should_remove and record.has_unresolved_entries:
+            # Never auto-prune backups whose DB write status is pending or ambiguous
+            continue
         if should_remove:
             path = backup_dir / f"{record.backup_id}.json"
             try:

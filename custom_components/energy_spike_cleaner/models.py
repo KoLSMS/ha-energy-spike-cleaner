@@ -110,6 +110,10 @@ class BackupEntry:
     reverted: bool = False
     sum_reverted: bool = False
     state_reverted: bool = False
+    pending_op: str | None = None
+    expected_before_sum: float | None = None
+    expected_after_sum: float | None = None
+    sum_state: str = "idle"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -118,6 +122,11 @@ class BackupEntry:
     def from_dict(cls, data: dict[str, Any]) -> BackupEntry:
         state_updated = bool(data.get("state_updated", False))
         reverted = bool(data.get("reverted", False))
+        sum_applied = bool(data.get("sum_applied", True))
+        sum_reverted = bool(data.get("sum_reverted", reverted))
+        default_sum_state = (
+            "reverted" if sum_reverted else ("applied" if sum_applied else "idle")
+        )
         return cls(
             statistic_id=str(data["statistic_id"]),
             table=str(data["table"]),
@@ -129,11 +138,23 @@ class BackupEntry:
             applied_adjustment=float(data["applied_adjustment"]),
             state_updated=state_updated,
             # Backwards-compatible defaults for snapshots created before v1.6.0-beta.5
-            sum_applied=bool(data.get("sum_applied", True)),
+            sum_applied=sum_applied,
             state_applied=bool(data.get("state_applied", state_updated)),
             reverted=reverted,
-            sum_reverted=bool(data.get("sum_reverted", reverted)),
+            sum_reverted=sum_reverted,
             state_reverted=bool(data.get("state_reverted", reverted)),
+            pending_op=str(data["pending_op"]) if data.get("pending_op") is not None else None,
+            expected_before_sum=(
+                float(data["expected_before_sum"])
+                if data.get("expected_before_sum") is not None
+                else None
+            ),
+            expected_after_sum=(
+                float(data["expected_after_sum"])
+                if data.get("expected_after_sum") is not None
+                else None
+            ),
+            sum_state=str(data.get("sum_state", default_sum_state)),
         )
 
 
@@ -160,6 +181,13 @@ class BackupRecord:
     @property
     def is_reverted(self) -> bool:
         return self.reverted_at is not None
+
+    @property
+    def has_unresolved_entries(self) -> bool:
+        return any(
+            entry.pending_op is not None or entry.sum_state in ("pending", "ambiguous")
+            for entry in self.entries
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {

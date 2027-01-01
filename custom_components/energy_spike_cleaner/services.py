@@ -526,34 +526,59 @@ def _notify_scan_preview(
     )
 
 
+SUM_VERIFY_TOLERANCE = 1e-7
+
+
+def _sum_tolerance(adjustment: float) -> float:
+    """Return strict absolute tolerance smaller than any accepted adjustment."""
+    abs_adj = abs(adjustment)
+    if abs_adj == 0.0:
+        return SUM_VERIFY_TOLERANCE
+    return min(SUM_VERIFY_TOLERANCE, abs_adj / 100.0)
+
+
+async def _read_required_sum(
+    hass: HomeAssistant,
+    *,
+    statistic_id: str,
+    start_ts: float,
+    table: str,
+    context: str,
+) -> float:
+    """Read current cumulative sum from DB or raise ServiceValidationError."""
+    point = await async_read_statistic_point(
+        hass,
+        statistic_id=statistic_id,
+        start_ts=start_ts,
+        table=table,
+    )
+    if point is None or point.sum is None:
+        raise ServiceValidationError(
+            f"Cannot verify {context} for {statistic_id} at {start_ts}: "
+            "statistic row missing or sum is NULL."
+        )
+    return point.sum
+
+
 async def _apply_and_verify_sum_change(
     hass: HomeAssistant,
     *,
     statistic_id: str,
     start_ts: float,
     adjustment: float,
+    before_sum: float,
     unit_of_measurement: str | None,
     table: str,
-    tolerance: float = 0.01,
-) -> None:
+) -> str:
     """Apply a sum adjustment and verify the actual DB value against before + delta.
 
-    Reading the actual pre-write `sum` guarantees exact verification even when
-    multiple earlier or overlapping adjustments affected the same statistic.
-    Raises ServiceValidationError on missing rows, NULL sums, or write mismatches
-    (including silent no-op recorder calls).
+    Returns one of:
+      - "verified": DB sum matches before_sum + adjustment within strict tolerance.
+      - "noop": DB sum is still before_sum (write silently did not persist).
+      - "ambiguous": post-write read failed, row missing/NULL, or unexpected value.
     """
-    before = await async_read_statistic_point(
-        hass,
-        statistic_id=statistic_id,
-        start_ts=start_ts,
-        table=table,
-    )
-    if before is None or before.sum is None:
-        raise ServiceValidationError(
-            f"Cannot verify sum adjustment for {statistic_id} at {start_ts}: "
-            "statistic row missing or sum is NULL."
-        )
+    tolerance = _sum_tolerance(adjustment)
+    expected = before_sum + adjustment
 
     apply_sum_adjustment(
         hass,
@@ -564,25 +589,24 @@ async def _apply_and_verify_sum_change(
     )
     await async_wait_recorder(hass)
 
-    after = await async_read_statistic_point(
-        hass,
-        statistic_id=statistic_id,
-        start_ts=start_ts,
-        table=table,
-    )
-    if after is None or after.sum is None:
-        raise ServiceValidationError(
-            f"Post-write verification failed for {statistic_id} at {start_ts}: "
-            "statistic row missing or sum is NULL after adjustment."
+    try:
+        after = await async_read_statistic_point(
+            hass,
+            statistic_id=statistic_id,
+            start_ts=start_ts,
+            table=table,
         )
+    except Exception:
+        return "ambiguous"
 
-    expected = before.sum + adjustment
-    if abs(after.sum - expected) > tolerance:
-        raise ServiceValidationError(
-            f"Sum adjustment did not persist for {statistic_id} at {start_ts}: "
-            f"before={before.sum:.6g}, delta={adjustment:.6g}, "
-            f"expected={expected:.6g}, actual={after.sum:.6g}."
-        )
+    if after is None or after.sum is None:
+        return "ambiguous"
+
+    if abs(after.sum - expected) <= tolerance:
+        return "verified"
+    if abs(after.sum - before_sum) <= tolerance:
+        return "noop"
+    return "ambiguous"
 
 
 def _get_mutation_lock(hass: HomeAssistant) -> asyncio.Lock:
@@ -707,18 +731,77 @@ async def _execute_fix_locked(
         for idx, change in enumerate(plan):
             entry = applied_entries[idx]
             if abs(change.adjustment) > 0:
-                await _apply_and_verify_sum_change(
+                before_sum = await _read_required_sum(
+                    hass,
+                    statistic_id=change.statistic_id,
+                    start_ts=change.start_ts,
+                    table=change.table,
+                    context="sum adjustment",
+                )
+                expected_after = before_sum + change.adjustment
+                # Persist pending intent & expected before/after sums BEFORE touching DB
+                entry = BackupEntry(
+                    **{
+                        **entry.__dict__,
+                        "pending_op": "fix_sum",
+                        "expected_before_sum": before_sum,
+                        "expected_after_sum": expected_after,
+                        "sum_state": "pending",
+                    }
+                )
+                applied_entries[idx] = entry
+                await _persist_fix_progress()
+
+                outcome = await _apply_and_verify_sum_change(
                     hass,
                     statistic_id=change.statistic_id,
                     start_ts=change.start_ts,
                     adjustment=change.adjustment,
+                    before_sum=before_sum,
                     unit_of_measurement=change.unit_of_measurement,
                     table=change.table,
                 )
-                # Persist sum_applied ONLY AFTER verified DB write, BEFORE state update
-                entry = BackupEntry(**{**entry.__dict__, "sum_applied": True})
-                applied_entries[idx] = entry
-                await _persist_fix_progress()
+                if outcome == "verified":
+                    entry = BackupEntry(
+                        **{
+                            **entry.__dict__,
+                            "sum_applied": True,
+                            "pending_op": None,
+                            "sum_state": "applied",
+                        }
+                    )
+                    applied_entries[idx] = entry
+                    await _persist_fix_progress()
+                elif outcome == "noop":
+                    entry = BackupEntry(
+                        **{
+                            **entry.__dict__,
+                            "sum_applied": False,
+                            "pending_op": None,
+                            "sum_state": "idle",
+                        }
+                    )
+                    applied_entries[idx] = entry
+                    await _persist_fix_progress()
+                    raise ServiceValidationError(
+                        f"Sum adjustment did not persist for {change.statistic_id} "
+                        f"at {change.start_ts}: before={before_sum:.8g}, "
+                        f"delta={change.adjustment:.8g}, expected={expected_after:.8g}."
+                    )
+                else:
+                    entry = BackupEntry(
+                        **{
+                            **entry.__dict__,
+                            "sum_state": "ambiguous",
+                        }
+                    )
+                    applied_entries[idx] = entry
+                    await _persist_fix_progress()
+                    raise ServiceValidationError(
+                        f"Post-write verification ambiguous for {change.statistic_id} "
+                        f"at {change.start_ts}: backup marked ambiguous (pending_op='fix_sum') "
+                        "for safe inspection before retry or undo."
+                    )
 
             if update_state and change.new_state is not None:
                 updated_rows = await async_update_statistic_state(
@@ -728,12 +811,16 @@ async def _execute_fix_locked(
                     new_state=change.new_state,
                     table=change.table,
                 )
-                state_applied = updated_rows > 0
                 if updated_rows == 0:
-                    warnings.append(
-                        f"State row not found for {change.statistic_id} at {change.local_time}."
+                    entry = BackupEntry(**{**entry.__dict__, "state_applied": False})
+                    applied_entries[idx] = entry
+                    await _persist_fix_progress()
+                    raise ServiceValidationError(
+                        f"State row not found for {change.statistic_id} at "
+                        f"{change.local_time}; repair did not complete (sum_applied "
+                        "preserved for safe undo)."
                     )
-                entry = BackupEntry(**{**entry.__dict__, "state_applied": state_applied})
+                entry = BackupEntry(**{**entry.__dict__, "state_applied": True})
                 applied_entries[idx] = entry
                 await _persist_fix_progress()
     except Exception as err:
@@ -886,24 +973,200 @@ async def _execute_undo_locked(
             if entry.reverted:
                 continue
 
+            # Resolve any pending/ambiguous sum operation by inspecting actual DB value first
+            if entry.pending_op == "fix_sum" or (
+                entry.sum_state in ("pending", "ambiguous")
+                and not entry.sum_applied
+                and not entry.sum_reverted
+            ):
+                current = await async_read_statistic_point(
+                    hass,
+                    statistic_id=entry.statistic_id,
+                    start_ts=entry.start_ts,
+                    table=entry.table,
+                )
+                tol = _sum_tolerance(entry.applied_adjustment)
+                if (
+                    current is None
+                    or current.sum is None
+                    or entry.expected_before_sum is None
+                    or entry.expected_after_sum is None
+                ):
+                    entry = BackupEntry(**{**entry.__dict__, "sum_state": "ambiguous"})
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                    raise ServiceValidationError(
+                        f"Cannot resolve pending fix_sum for {entry.statistic_id} "
+                        f"at {entry.start_ts}: database state is unreadable or incomplete."
+                    )
+                if abs(current.sum - entry.expected_after_sum) <= tol:
+                    # Fix write DID persist prior to crash/read error
+                    entry = BackupEntry(
+                        **{
+                            **entry.__dict__,
+                            "sum_applied": True,
+                            "pending_op": None,
+                            "sum_state": "applied",
+                        }
+                    )
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                elif abs(current.sum - entry.expected_before_sum) <= tol:
+                    # Fix write did NOT persist prior to crash/read error
+                    entry = BackupEntry(
+                        **{
+                            **entry.__dict__,
+                            "sum_applied": False,
+                            "pending_op": None,
+                            "sum_state": "idle",
+                        }
+                    )
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                else:
+                    entry = BackupEntry(**{**entry.__dict__, "sum_state": "ambiguous"})
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                    raise ServiceValidationError(
+                        f"Ambiguous pending fix_sum for {entry.statistic_id} "
+                        f"at {entry.start_ts}: actual={current.sum:.8g}, "
+                        f"expected_before={entry.expected_before_sum:.8g}, "
+                        f"expected_after={entry.expected_after_sum:.8g}. Refusing blind undo."
+                    )
+            elif entry.pending_op == "undo_sum" or (
+                entry.sum_state in ("pending", "ambiguous")
+                and entry.sum_applied
+                and not entry.sum_reverted
+            ):
+                current = await async_read_statistic_point(
+                    hass,
+                    statistic_id=entry.statistic_id,
+                    start_ts=entry.start_ts,
+                    table=entry.table,
+                )
+                tol = _sum_tolerance(entry.applied_adjustment)
+                if (
+                    current is None
+                    or current.sum is None
+                    or entry.expected_before_sum is None
+                    or entry.expected_after_sum is None
+                ):
+                    entry = BackupEntry(**{**entry.__dict__, "sum_state": "ambiguous"})
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                    raise ServiceValidationError(
+                        f"Cannot resolve pending undo_sum for {entry.statistic_id} "
+                        f"at {entry.start_ts}: database state is unreadable or incomplete."
+                    )
+                if abs(current.sum - entry.expected_after_sum) <= tol:
+                    # Undo write DID persist prior to crash/read error; DO NOT double-invert
+                    entry = BackupEntry(
+                        **{
+                            **entry.__dict__,
+                            "sum_reverted": True,
+                            "pending_op": None,
+                            "sum_state": "reverted",
+                        }
+                    )
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                elif abs(current.sum - entry.expected_before_sum) <= tol:
+                    # Undo write did NOT persist prior to crash/read error
+                    entry = BackupEntry(
+                        **{
+                            **entry.__dict__,
+                            "pending_op": None,
+                            "sum_state": "applied",
+                        }
+                    )
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                else:
+                    entry = BackupEntry(**{**entry.__dict__, "sum_state": "ambiguous"})
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                    raise ServiceValidationError(
+                        f"Ambiguous pending undo_sum for {entry.statistic_id} "
+                        f"at {entry.start_ts}: actual={current.sum:.8g}, "
+                        f"expected_before={entry.expected_before_sum:.8g}, "
+                        f"expected_after={entry.expected_after_sum:.8g}. Refusing blind undo."
+                    )
+
             # Step A: revert cumulative sum (ONLY mark sum_reverted after DB verification)
             if (
                 entry.sum_applied
                 and not entry.sum_reverted
                 and abs(entry.applied_adjustment) > 0
             ):
-                await _apply_and_verify_sum_change(
+                undo_delta = -entry.applied_adjustment
+                before_sum = await _read_required_sum(
                     hass,
                     statistic_id=entry.statistic_id,
                     start_ts=entry.start_ts,
-                    adjustment=-entry.applied_adjustment,
+                    table=entry.table,
+                    context="undo sum adjustment",
+                )
+                expected_after = before_sum + undo_delta
+                entry = BackupEntry(
+                    **{
+                        **entry.__dict__,
+                        "pending_op": "undo_sum",
+                        "expected_before_sum": before_sum,
+                        "expected_after_sum": expected_after,
+                        "sum_state": "pending",
+                    }
+                )
+                progress_entries[idx] = entry
+                await _persist_undo_progress()
+
+                outcome = await _apply_and_verify_sum_change(
+                    hass,
+                    statistic_id=entry.statistic_id,
+                    start_ts=entry.start_ts,
+                    adjustment=undo_delta,
+                    before_sum=before_sum,
                     unit_of_measurement=entry.unit_of_measurement,
                     table=entry.table,
                 )
-                # Persist sum_reverted IMMEDIATELY after verified DB write
-                entry = BackupEntry(**{**entry.__dict__, "sum_reverted": True})
-                progress_entries[idx] = entry
-                await _persist_undo_progress()
+                if outcome == "verified":
+                    entry = BackupEntry(
+                        **{
+                            **entry.__dict__,
+                            "sum_reverted": True,
+                            "pending_op": None,
+                            "sum_state": "reverted",
+                        }
+                    )
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                elif outcome == "noop":
+                    entry = BackupEntry(
+                        **{
+                            **entry.__dict__,
+                            "pending_op": None,
+                            "sum_state": "applied",
+                        }
+                    )
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                    raise ServiceValidationError(
+                        f"Undo sum adjustment did not persist for {entry.statistic_id} "
+                        f"at {entry.start_ts}: before={before_sum:.8g}, "
+                        f"delta={undo_delta:.8g}, expected={expected_after:.8g}."
+                    )
+                else:
+                    entry = BackupEntry(
+                        **{
+                            **entry.__dict__,
+                            "sum_state": "ambiguous",
+                        }
+                    )
+                    progress_entries[idx] = entry
+                    await _persist_undo_progress()
+                    raise ServiceValidationError(
+                        f"Post-write undo verification ambiguous for {entry.statistic_id} "
+                        f"at {entry.start_ts}: backup marked ambiguous (pending_op='undo_sum')."
+                    )
 
             # Step B: restore stored state (including original NULL/None!)
             if entry.state_applied and entry.state_updated and not entry.state_reverted:
@@ -937,7 +1200,15 @@ async def _execute_undo_locked(
 
     deleted = False
     reverted_at: str | None = None
-    if delete_after_undo:
+    if delete_after_undo and newer:
+        warnings.append(
+            "Backup was NOT deleted because newer overlapping active backups exist."
+        )
+        updated_record = await hass.async_add_executor_job(
+            mark_backup_reverted, backup_dir, backup_id
+        )
+        reverted_at = updated_record.reverted_at
+    elif delete_after_undo:
         deleted = await hass.async_add_executor_job(delete_backup, backup_dir, backup_id)
     else:
         updated_record = await hass.async_add_executor_job(

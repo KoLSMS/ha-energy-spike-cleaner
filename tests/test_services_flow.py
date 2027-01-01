@@ -85,8 +85,8 @@ def _patch_recorder(
     def _fake_adjust(_hass, **kwargs):
         sum_calls.append(kwargs)
         sid = kwargs["statistic_id"]
-        start_ts = kwargs["start_time"].timestamp()
-        adj = float(kwargs["sum_adjustment"])
+        start_ts = float(kwargs["start_ts"])
+        adj = float(kwargs["adjustment"])
         series = series_map.get(sid)
         if series is None:
             return

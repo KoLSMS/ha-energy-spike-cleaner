@@ -15,6 +15,10 @@
   Detect, preview, repair, and undo spikes, zero-drops, and negative jumps in Home Assistant <strong>Long-Term Statistics</strong> (<code>statistics</code> &amp; <code>statistics_short_term</code>) — unit-agnostic for electricity, gas, water, heat, and any other cumulative <code>has_sum</code> sensor.
 </p>
 
+<p align="center">
+  <sub>Compatible with <strong>Home Assistant 2025.1+</strong> — including both <strong>2026.12</strong> (<code>v1</code>) and <strong>2027.1+</strong> (<code>v2</code>) Energy Dashboard schemas.</sub>
+</p>
+
 > [!NOTE]
 > **Inspiration & Special Thanks:**  
 > Just like [Energy Base Fee](https://github.com/KoLSMS/ha-energy-base-fee) and [Energy Cost Backfill & Fix](https://github.com/KoLSMS/ha-energy-cost-backfill), this integration was inspired by [simon42](https://www.youtube.com/@simon42). Watching his Home Assistant videos over the years sparked the motivation to build clean, UI-based solutions for the Energy Dashboard — first for historic kWh/m³ costs, then for fixed base fees, and now for cleaning broken Long-Term Statistics as well. Thank you for all the incredible Home Assistant content!
@@ -46,6 +50,7 @@ Home Assistant's built-in *Developer Tools → Statistics* UI only lets you edit
   - `accept_reset` — handles a genuine meter reset cleanly without leaving a huge jump in `sum`
 - **DST & timezone safe:** All database comparisons run on UTC epoch `start_ts` while responses include localized ISO timestamps.
 - **English & German UI:** Automatically uses German when Home Assistant is set to German, and English for all other languages.
+- **Battery & heat ready:** Automatically discovers directional battery statistics (while skipping `stat_soc`) and `heat` / district heating meters alongside electricity, gas, and water.
 
 ## Screenshots
 

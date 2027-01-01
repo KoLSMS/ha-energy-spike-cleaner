@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.6.0
+
+- **Home Assistant 2027.1 compatibility (dual schema `v1` & `v2`):**
+  - Automatically extracts Energy Dashboard statistics from both the legacy `v1` (`<= 2026.12`: `energy_sources`, `device_consumption*` including `device_consumption_gas`) and the new `v2` (`>= 2027.1`: `sources` with `resource`, flat `meter`/`production`, directional `storage`, and `devices`) schemas.
+  - Added **heat / district heating** (`resource: "heat"`) support for `v2` sources and devices.
+  - Added directional battery statistics (`stat_energy_from_grid`, `stat_energy_from_solar`, `stat_energy_to_home`, `stat_energy_to_grid`; excluding `stat_soc`) for both `v1` (HA 2026.12+) and `v2`.
+  - Deliberately skips `electricity`/`home` and `fixed_costs`.
+- **Hardened writes, DB verification & crash-safe undo:**
+  - Strict `1e-7` post-write sum verification (`min(1e-7, abs(adjustment) / 100.0)`) with bounded polling across recorder `commit_interval`.
+  - Persists explicit pending write intents and expected before/after values before every `sum` and `state` write (for both `fix` and `undo`), backwards-compatible with older backup snapshots.
+  - Two-phase LIFO `undo`: waits for shielded in-flight state tasks and the recorder queue, resolves all `pending`/`ambiguous` entries and checks regularly applied `sum`/`state` rows (`NULL`-safe) for external conflicts **before** any mutation runs, and reverts newest timestamps first.
+  - Restores post-fix sum expectations cleanly after a failed `undo_sum`, preventing false conflicts on retry.
+  - Blocks accidental double `undo` and fails loudly on missing `state` rows during both `fix` and `undo`.
+  - Handles `asyncio.CancelledError` explicitly, shields in-flight state executor tasks from repeated cancellation, and protects unresolved (`pending`/`ambiguous`) or overlapping backups from pruning and `delete_after_undo`.
+- **CI & test coverage:** Updated workflows to Python `3.14` with dual HA testing; **48/48 tests passing** on both HA `2026.12.4` and HA `2027.1.0b0`.
+
 ## 1.6.0-beta.6 (HA 2027.1 Beta compatibility)
 
 - Added strict `1e-7` sum verification (`min(1e-7, abs(adjustment) / 100.0)`) after `async_wait_recorder(hass)` with bounded polling across recorder `commit_interval` so delayed SQLite commits are not misclassified as no-ops and tiny no-ops (e.g. `-0.005 kWh`) are reliably rejected.
